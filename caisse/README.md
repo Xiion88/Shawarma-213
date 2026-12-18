@@ -4,6 +4,12 @@ Application de caisse **100 % hors ligne**, en français, pour le PC du magasin
 (Windows 7, i3 5e génération, 4 Go RAM). Java 11 + JavaFX 17, base SQLite locale.
 Heap plafonné à 512 Mo, pictogrammes 512 px : pensée pour rester légère.
 
+> **⚠️ Installeur :** le fichier `Caisse-Shawarma-213-Setup.exe` de cette version
+> (21 articles) n'est **pas** dans ce dépôt GitHub (l'outil d'envoi n'accepte pas
+> les binaires). Il est livré en ZIP dans la conversation Muse. Ne pas utiliser
+> l'ancien Setup de la release du matin : ce n'est pas cette version.
+> SHA256 du Setup V2 : `06c10c1745fe31a6d20d8fea3675636e25cadf9780a22484f7211f6702cabf05`
+
 ## Ce qui fonctionne (phases 1 + 2)
 
 - **Vente** : 3 pages de catégories (Sandwichs & Tacos / Poutines, Box & Plats /
