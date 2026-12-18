@@ -16,6 +16,7 @@
 .cat-btn.active { -fx-background-color: #ff7a00; -fx-border-color: #ff7a00; }
 .tile { -fx-background-color: #0a3d2c; -fx-background-radius: 16; -fx-border-color: #1e644b;
         -fx-border-radius: 16; -fx-border-width: 2; -fx-cursor: hand; -fx-padding: 6; }
+.tile.selected { -fx-border-color: #ff7a00; -fx-border-width: 5; }
 .tile:hover { -fx-border-color: #ff7a00; }
 .tile .name { -fx-text-fill: white; -fx-font-size: 15px; -fx-font-weight: bold; -fx-wrap-text: true; }
 .price-band { -fx-background-color: #ff7a00; -fx-text-fill: white; -fx-font-size: 18px;

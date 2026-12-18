@@ -92,10 +92,12 @@ Maquette : `maquette-3-categories.png`. Un nouveau produit ajouté par l'admin s
 - **Thème modifiable dans les réglages** : 1) Vert foncé / Orange feu (identité du magasin, **confirmé comme thème par défaut le 2026-12-18**), 2) Noir & Or en option (maquette `maquette-theme-noir-or.png`). **Prix en bande horizontale** orange sous la photo de chaque tuile (décidé le 2026-12-18, remplace la bande verticale du brief initial). Le changement de thème ne touche ni aux données ni aux pictogrammes.
 
 ## Menu officiel de la caisse — 21 articles (confirmé le 2026-12-18, `menu-envoye-2026-12-18.png`)
-Ce menu **remplace** les 20 articles du brief initial. Répartition sur les 3 pages de catégories :
+Ce menu **remplace** les 20 articles du brief initial. Répartition initiale sur 3 pages, **passée à 4 pages le 2026-12-19** (Poutines en page propre, demande kindmops) :
 1. **Sandwichs & Tacos** (8) : Sandwich shawarma 350, Chicken Cheese 400, Sandwich shawarma double 450, Chicken Cheese Double 550, Tacos shawarma 550, Tacos M 550, Tacos crispy 600, Tacos mixte 700.
-2. **Poutines, Box & Plats** (8) : Poutine crispy 450, Poutine shawarma 550, Box Kentucky 4 pièces 500, Plat shawarma Arabia 600, Plat mixte 700, Box Kentucky 8 pièces 900, Plat shawarma moyen (2 pers.) 1000, Grand plat (4 pers.) 1800.
-3. **Suppléments & Boissons** (5) : sauce toumia 50, salade 100, frites 150, canettes 100, Boissons 1L 150.
+2. **Poutines** (2) : Poutine crispy 450, Poutine shawarma 550.
+3. **Box & Plats** (6) : Box Kentucky 4 pièces 500, Plat shawarma Arabia 600, Plat mixte 700, Box Kentucky 8 pièces 900, Plat shawarma moyen (2 pers.) 1000, Grand plat (4 pers.) 1800.
+4. **Suppléments & Boissons** (5) : sauce toumia 50, salade 100, frites 150, canettes 100, Boissons 1L 150.
+Raccourcis Ctrl+1..4. **Migration base existante** (kindmops a déjà ouvert l'app sur Windows 10) : flag `categories_v2` absent → reclassement unique (suppléments 2→3, Box/Plats 1→2, Poutines restent 1), puis flag posé ; base fraîche seedée directement en 4 catégories. **Tuiles Classique réduites le 2026-12-19** : plafond 300×390 → 220 px de large max (hauteur ≈286), grille 4 colonnes, sans défilement à 1280×800 et 1920×1080 ; Tactile inchangé. Captures : `app/screenshot-vente.png`, `app/screenshot-poutines.png`.
 Pictogrammes créés le 2026-12-18 : `21-poutine-crispy`, `22-poutine-shawarma`, `23-tacos-crispy`, `24-tacos-mixte` (planche `pictogrammes-nouveaux-4.png`, versions optimisées 512 px incluses) ; Chicken Cheese / Double réutilisent les photos Chees Crispy / Chees Double. Retirés : Box Sandwich Shawarma, Box Crispy, Plat Moyenne.
 21 articles, catégories Sandwichs / Poutines / Tacos / Suppléments / Box & Plats / Boissons. Différences avec les 20 articles du brief initial :
 - Nouveaux : Chicken Cheese 400, Chicken Cheese Double 550, Poutine crispy 450, Poutine shawarma 550, Tacos crispy 600, Tacos mixte 700.
@@ -173,3 +175,24 @@ En attente de confirmation de kindmops : ce menu remplace-t-il les 20 articles d
    SHA256 : `06c10c1745fe31a6d20d8fea3675636e25cadf9780a22484f7211f6702cabf05`.
    **Limite honnête** : pas encore testé en exécution sur un vrai Windows 7 (32/64) — kindmops testera ;
    SmartScreen peut avertir (exécutable non signé).
+
+## Contrôle clavier complet (2026-12-19, demande kindmops)
+Vente sans souris : tuile sélectionnée surlignée (bordure épaisse orange / dorée selon thème, classe CSS `.tile.selected`), flèches ←→↑↓ dans la grille 4 colonnes, **+** ajoute 1 du produit sélectionné, **−** retire 1 (ligne supprimée à 0) — pavé principal et pavé numérique. Clic souris sélectionne aussi. Sélection réinitialisée au changement de catégorie, bornée après recherche. Aucune interception dans les champs de saisie. Touches de fonction affichées dans la barre latérale : **F1** Vente, **F2** Journal, **F3** Produits, **F4** Stock, **F5** Rapport, **F9** Calculatrice (ouvrir/fermer), **F12** Réglages. Ctrl+1..4, Ctrl+F, Entrée, Échap inchangés. Tableau complet dans `app/README.md`. Capture : `app/screenshot-clavier.png`.
+
+## Fonctions caisse essentielles (2026-12-19, approuvées par kindmops)
+1. **Clôture de journée (Z)** : bouton Journal/Rapports, récap (tickets, CA net, annulations, remises, fond, espèces attendues), table `clotures`, historique + réimpression du Z si impression activée ; jour clôturé non modifiable (annulation et nouvelle vente du jour refusées avec message clair).
+2. **Fond de caisse** : saisie matin (Réglages F12 ou écran de clôture) ; espèces attendues = fond + CA net du jour (remises déjà déduites du total, aucun double comptage).
+3. **Ticket en attente** : plusieurs tickets, liste heure/total, rappel ou suppression, persistés en base (`tickets_attente`/`lignes_attente`), survivent au redémarrage.
+4. **Remise sur ticket** : % ou DA, affichée écran, total recalculé, enregistrée (`ventes.remise`, `remise_detail`), visible journal/détail, comptée rapports + clôture. Migration sans perte (ALTER/CREATE IF NOT EXISTS).
+Selftest étendu : remise 10 % (1100→990), attente rappel/suppression, fond 2000 + CA 3240 = espèces 5240, clôture Z, refus annulation jour clôturé. Capture : `app/screenshot-clavier.png`.
+
+## Version 2.1 finale (2026-12-19)
+Regroupe : 4 catégories (Poutines en page propre), tuiles Classique réduites (220 px),
+contrôle clavier complet (+/−/flèches/F1-F12), clôture de journée Z, fond de caisse,
+ticket en attente, remise %/DA, et lanceur corrigé (retrait de `--module-path` qui
+empêchait l'ouverture sur Windows 10 — diagnostic confirmé par kindmops).
+Installeur NSIS universel 32/64 bits reconstruit : `Caisse-Shawarma-213-Setup.exe`
+(86 214 770 octets), DisplayVersion 2.1, SHA256 :
+`f51dab55bf5e33aa38c1648f79d999933fd87694f26e22d6d73c60a082c03a3e`.
+Archive de livraison : `Caisse-Shawarma-213-V2.1-21-articles.zip` (Setup + guide),
+release GitHub `caisse-v2.1` (remplace l'ancienne release, à publier par le parent).

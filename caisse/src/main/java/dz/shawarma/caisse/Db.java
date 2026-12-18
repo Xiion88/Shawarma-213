@@ -15,7 +15,7 @@ import java.util.*;
 /** Base SQLite locale : produits, ventes, reglages, utilisateurs. 100 % hors ligne. */
 public final class Db {
     public static final String[] CATEGORIES = {
-        "Sandwichs & Tacos", "Poutines, Box & Plats", "Suppléments & Boissons"
+        "Sandwichs & Tacos", "Poutines", "Box & Plats", "Suppléments & Boissons"
     };
     private Connection conn;
     public final File dataDir;
@@ -71,8 +71,29 @@ public final class Db {
                 while (rs.next()) if ("produit_id".equals(rs.getString("name"))) hasProduitId = true;
             }
             if (!hasProduitId) st.execute("ALTER TABLE lignes_vente ADD COLUMN produit_id INTEGER");
+            // Migration 2026-12-19 : remise, tickets en attente, clotures (sans perte)
+            boolean hasRemise = false, hasRemiseDetail = false;
+            try (ResultSet rs = st.executeQuery("PRAGMA table_info(ventes)")) {
+                while (rs.next()) {
+                    if ("remise".equals(rs.getString("name"))) hasRemise = true;
+                    if ("remise_detail".equals(rs.getString("name"))) hasRemiseDetail = true;
+                }
+            }
+            if (!hasRemise) st.execute("ALTER TABLE ventes ADD COLUMN remise INTEGER NOT NULL DEFAULT 0");
+            if (!hasRemiseDetail) st.execute("ALTER TABLE ventes ADD COLUMN remise_detail TEXT");
+            st.execute("CREATE TABLE IF NOT EXISTS clotures(id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "date TEXT NOT NULL UNIQUE, date_heure TEXT NOT NULL, tickets INTEGER NOT NULL," +
+                "ca INTEGER NOT NULL, annulations INTEGER NOT NULL, remises INTEGER NOT NULL," +
+                "fond INTEGER NOT NULL, especes_attendues INTEGER NOT NULL, utilisateur TEXT)");
+            st.execute("CREATE TABLE IF NOT EXISTS tickets_attente(id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "date_heure TEXT NOT NULL, total INTEGER NOT NULL, remise INTEGER NOT NULL DEFAULT 0," +
+                "remise_detail TEXT)");
+            st.execute("CREATE TABLE IF NOT EXISTS lignes_attente(id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "ticket_id INTEGER NOT NULL REFERENCES tickets_attente(id), produit TEXT NOT NULL," +
+                "prix INTEGER NOT NULL, quantite INTEGER NOT NULL, produit_id INTEGER)");
         }
         seedIfEmpty();
+        migrerCategoriesV2();
         seedIngredients();
     }
 
@@ -92,21 +113,22 @@ public final class Db {
             {"Tacos M", 550, 0, "05-tacos-m.jpg"},
             {"Tacos crispy", 600, 0, "23-tacos-crispy.jpg"},
             {"Tacos mixte", 700, 0, "24-tacos-mixte.jpg"},
-            // categorie 1 : Poutines, Box & Plats
+            // categorie 1 : Poutines (page propre, demande du 2026-12-19)
             {"Poutine crispy", 450, 1, "21-poutine-crispy.jpg"},
             {"Poutine shawarma", 550, 1, "22-poutine-shawarma.jpg"},
-            {"Box Kentucky 4 pièces", 500, 1, "08-box-kentucky-4-pieces.jpg"},
-            {"Plat shawarma Arabia", 600, 1, "11-plat-shawarma-arabia.jpg"},
-            {"Plat mixte", 700, 1, "13-plat-mixte.jpg"},
-            {"Box Kentucky 8 pièces", 900, 1, "09-box-kentucky-8-pieces.jpg"},
-            {"Plat shawarma moyen (2 pers.)", 1000, 1, "12-plat-shawarma-moyenne.jpg"},
-            {"Grand plat (4 pers.)", 1800, 1, "15-plat-grand.jpg"},
-            // categorie 2 : Supplements & Boissons
-            {"Supplément sauce toumia", 50, 2, "18-supplement-sauce-toumia.jpg"},
-            {"Supplément salade", 100, 2, "16-supplement-salade.jpg"},
-            {"Supplément frites", 150, 2, "17-supplement-frites.jpg"},
-            {"Canettes", 100, 2, "19-les-canettes.jpg"},
-            {"Boissons 1L", 150, 2, "20-boissons-1l.jpg"},
+            // categorie 2 : Box & Plats
+            {"Box Kentucky 4 pièces", 500, 2, "08-box-kentucky-4-pieces.jpg"},
+            {"Plat shawarma Arabia", 600, 2, "11-plat-shawarma-arabia.jpg"},
+            {"Plat mixte", 700, 2, "13-plat-mixte.jpg"},
+            {"Box Kentucky 8 pièces", 900, 2, "09-box-kentucky-8-pieces.jpg"},
+            {"Plat shawarma moyen (2 pers.)", 1000, 2, "12-plat-shawarma-moyenne.jpg"},
+            {"Grand plat (4 pers.)", 1800, 2, "15-plat-grand.jpg"},
+            // categorie 3 : Supplements & Boissons
+            {"Supplément sauce toumia", 50, 3, "18-supplement-sauce-toumia.jpg"},
+            {"Supplément salade", 100, 3, "16-supplement-salade.jpg"},
+            {"Supplément frites", 150, 3, "17-supplement-frites.jpg"},
+            {"Canettes", 100, 3, "19-les-canettes.jpg"},
+            {"Boissons 1L", 150, 3, "20-boissons-1l.jpg"},
         };
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO produits(nom,prix,categorie,image,actif,ordre) VALUES(?,?,?,?,1,?)")) {
@@ -125,6 +147,7 @@ public final class Db {
         setSetting("impression_active", "0");
         setSetting("largeur_rouleau", "80");
         setSetting("mode_tactile", "0");
+        setSetting("categories_v2", "1"); // base fraiche : deja en 4 categories
         // Utilisateurs par defaut : 1 admin + 4 vendeurs (PIN a definir par l'admin)
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO utilisateurs(nom,role) VALUES(?,?)")) {
@@ -133,6 +156,24 @@ public final class Db {
             for (String[] u : users) { ps.setString(1, u[0]); ps.setString(2, u[1]); ps.addBatch(); }
             ps.executeBatch();
         }
+    }
+
+    /**
+     * Migration 3 -> 4 categories (2026-12-19, Poutines en page propre).
+     * Base existante (ancien schema, flag absent) : anciens supplements
+     * cat 2 -> 3 ; anciens Box/Plats cat 1 (hors Poutines) -> 2 ;
+     * Poutines restent cat 1. Une seule fois, flag categories_v2 pose.
+     * Base fraiche : le seed pose le flag, aucune migration.
+     */
+    private void migrerCategoriesV2() throws Exception {
+        if ("1".equals(getSetting("categories_v2", "0"))) return;
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate("UPDATE produits SET categorie=3 WHERE categorie=2");
+            st.executeUpdate("UPDATE produits SET categorie=2 WHERE categorie=1 " +
+                             "AND nom NOT LIKE 'Poutine%'");
+            // Poutines : deja en categorie 1, rien a changer.
+        }
+        setSetting("categories_v2", "1");
     }
 
     // ---------- Produits ----------
@@ -182,22 +223,31 @@ public final class Db {
         public int sousTotal() { return prix * quantite; }
     }
     public static final class Vente {
-        public int id, total, recu, monnaie; public String dateHeure, vendeur; public boolean annulee;
+        public int id, total, recu, monnaie, remise; public String dateHeure, vendeur, remiseDetail; public boolean annulee;
         public List<Ligne> lignes = new ArrayList<>();
     }
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     public int enregistrerVente(String vendeur, List<Ligne> lignes, int recu) throws Exception {
-        int total = 0; for (Ligne l : lignes) total += l.sousTotal();
+        return enregistrerVente(vendeur, lignes, recu, 0, null);
+    }
+    /** remise en DA, deja deduite du total (total = brut - remise). */
+    public int enregistrerVente(String vendeur, List<Ligne> lignes, int recu, int remise, String remiseDetail) throws Exception {
+        if (estCloture(LocalDate.now()))
+            throw new IllegalStateException("Journée déjà clôturée (Z) : impossible d'enregistrer une nouvelle vente aujourd'hui.");
+        int brut = 0; for (Ligne l : lignes) brut += l.sousTotal();
+        remise = Math.max(0, Math.min(remise, brut));
+        int total = brut - remise;
         boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
         try {
             int id;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO ventes(date_heure,vendeur,total,recu,monnaie) VALUES(?,?,?,?,?)",
+                    "INSERT INTO ventes(date_heure,vendeur,total,recu,monnaie,remise,remise_detail) VALUES(?,?,?,?,?,?,?)",
                     Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, LocalDateTime.now().format(FMT));
                 ps.setString(2, vendeur); ps.setInt(3, total);
                 ps.setInt(4, recu); ps.setInt(5, Math.max(0, recu - total));
+                ps.setInt(6, remise); ps.setString(7, remiseDetail);
                 ps.executeUpdate();
                 try (ResultSet rs = ps.getGeneratedKeys()) { id = rs.next() ? rs.getInt(1) : -1; }
             }
@@ -230,6 +280,7 @@ public final class Db {
                     v.vendeur = rs.getString("vendeur"); v.total = rs.getInt("total");
                     v.recu = rs.getInt("recu"); v.monnaie = rs.getInt("monnaie");
                     v.annulee = rs.getInt("annulee") == 1;
+                    v.remise = rs.getInt("remise"); v.remiseDetail = rs.getString("remise_detail");
                     out.add(v);
                 }
             }
@@ -250,7 +301,148 @@ public final class Db {
         return out;
     }
     public void annulerVente(int id) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT substr(date_heure,1,10) FROM ventes WHERE id=?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next() && estCloture(LocalDate.parse(rs.getString(1))))
+                    throw new IllegalStateException("Journée clôturée (Z) : cette vente ne peut plus être annulée.");
+            }
+        }
         try (PreparedStatement ps = conn.prepareStatement("UPDATE ventes SET annulee=1 WHERE id=?")) {
+            ps.setInt(1, id); ps.executeUpdate();
+        }
+    }
+
+    // ---------- Fond de caisse, cloture Z, tickets en attente ----------
+    public int fondCaisse() {
+        try { return Integer.parseInt(getSetting("fond_caisse", "0")); } catch (Exception e) { return 0; }
+    }
+    public void setFondCaisse(int fond) throws Exception {
+        setSetting("fond_caisse", String.valueOf(Math.max(0, fond)));
+        setSetting("fond_date", LocalDate.now().toString());
+    }
+    public static final class Cloture {
+        public int id, tickets, ca, annulations, remises, fond, especesAttendues;
+        public String date, dateHeure, utilisateur;
+    }
+    public boolean estCloture(LocalDate jour) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM clotures WHERE date=?")) {
+            ps.setString(1, jour.toString());
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getInt(1) > 0; }
+        }
+    }
+    /** Recap du jour sans enregistrer (pour l'ecran de cloture). especes = fond + CA net (remises deja deduites). */
+    public Cloture recapJour(LocalDate jour, int fond) throws Exception {
+        Cloture c = new Cloture(); c.date = jour.toString(); c.fond = Math.max(0, fond);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*), COALESCE(SUM(total),0), COALESCE(SUM(remise),0) FROM ventes" +
+                " WHERE annulee=0 AND substr(date_heure,1,10)=?")) {
+            ps.setString(1, c.date);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) { c.tickets = rs.getInt(1); c.ca = rs.getInt(2); c.remises = rs.getInt(3); }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM ventes WHERE annulee=1 AND substr(date_heure,1,10)=?")) {
+            ps.setString(1, c.date);
+            try (ResultSet rs = ps.executeQuery()) { if (rs.next()) c.annulations = rs.getInt(1); }
+        }
+        c.especesAttendues = c.fond + c.ca;
+        return c;
+    }
+    public Cloture cloturerJournee(LocalDate jour, int fond, String utilisateur) throws Exception {
+        if (estCloture(jour))
+            throw new IllegalStateException("La journée du " + jour + " est déjà clôturée.");
+        Cloture c = recapJour(jour, fond);
+        c.dateHeure = LocalDateTime.now().format(FMT); c.utilisateur = utilisateur;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO clotures(date,date_heure,tickets,ca,annulations,remises,fond,especes_attendues,utilisateur)" +
+                " VALUES(?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, c.date); ps.setString(2, c.dateHeure); ps.setInt(3, c.tickets);
+            ps.setInt(4, c.ca); ps.setInt(5, c.annulations); ps.setInt(6, c.remises);
+            ps.setInt(7, c.fond); ps.setInt(8, c.especesAttendues); ps.setString(9, utilisateur);
+            ps.executeUpdate();
+            try (ResultSet rs = ps.getGeneratedKeys()) { if (rs.next()) c.id = rs.getInt(1); }
+        }
+        return c;
+    }
+    public List<Cloture> clotures() throws Exception {
+        List<Cloture> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT * FROM clotures ORDER BY date DESC")) {
+            while (rs.next()) {
+                Cloture c = new Cloture();
+                c.id = rs.getInt("id"); c.date = rs.getString("date"); c.dateHeure = rs.getString("date_heure");
+                c.tickets = rs.getInt("tickets"); c.ca = rs.getInt("ca");
+                c.annulations = rs.getInt("annulations"); c.remises = rs.getInt("remises");
+                c.fond = rs.getInt("fond"); c.especesAttendues = rs.getInt("especes_attendues");
+                c.utilisateur = rs.getString("utilisateur");
+                out.add(c);
+            }
+        }
+        return out;
+    }
+    public static final class TicketAttente {
+        public int id, total, remise; public String dateHeure, remiseDetail;
+        public List<Ligne> lignes = new ArrayList<>();
+    }
+    public int mettreEnAttente(List<Ligne> lignes, int remise, String remiseDetail) throws Exception {
+        int brut = 0; for (Ligne l : lignes) brut += l.sousTotal();
+        remise = Math.max(0, Math.min(remise, brut));
+        boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
+        try {
+            int id;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO tickets_attente(date_heure,total,remise,remise_detail) VALUES(?,?,?,?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, LocalDateTime.now().format(FMT));
+                ps.setInt(2, brut - remise); ps.setInt(3, remise); ps.setString(4, remiseDetail);
+                ps.executeUpdate();
+                try (ResultSet rs = ps.getGeneratedKeys()) { id = rs.next() ? rs.getInt(1) : -1; }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO lignes_attente(ticket_id,produit,prix,quantite,produit_id) VALUES(?,?,?,?,?)")) {
+                for (Ligne l : lignes) {
+                    ps.setInt(1, id); ps.setString(2, l.produit); ps.setInt(3, l.prix); ps.setInt(4, l.quantite);
+                    if (l.produitId > 0) ps.setInt(5, l.produitId); else ps.setNull(5, Types.INTEGER);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            conn.commit(); return id;
+        } catch (Exception e) { conn.rollback(); throw e; }
+        finally { conn.setAutoCommit(old); }
+    }
+    public List<TicketAttente> ticketsAttente() throws Exception {
+        List<TicketAttente> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT * FROM tickets_attente ORDER BY id")) {
+            while (rs.next()) {
+                TicketAttente t = new TicketAttente();
+                t.id = rs.getInt("id"); t.dateHeure = rs.getString("date_heure");
+                t.total = rs.getInt("total"); t.remise = rs.getInt("remise");
+                t.remiseDetail = rs.getString("remise_detail");
+                out.add(t);
+            }
+        }
+        for (TicketAttente t : out) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT * FROM lignes_attente WHERE ticket_id=? ORDER BY id")) {
+                ps.setInt(1, t.id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) t.lignes.add(new Ligne(rs.getInt("produit_id"),
+                            rs.getString("produit"), rs.getInt("prix"), rs.getInt("quantite")));
+                }
+            }
+        }
+        return out;
+    }
+    public void supprimerAttente(int id) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM lignes_attente WHERE ticket_id=?")) {
+            ps.setInt(1, id); ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tickets_attente WHERE id=?")) {
             ps.setInt(1, id); ps.executeUpdate();
         }
     }
@@ -512,7 +704,7 @@ public final class Db {
         public String nom; public int quantite; public long ca;
     }
     public static final class Rapport {
-        public long ca; public int tickets;
+        public long ca, remises; public int tickets;
         public List<Agregat> meilleuresVentes = new ArrayList<>();
         public List<Agregat> parCategorie = new ArrayList<>();
         public List<Agregat> parVendeur = new ArrayList<>();
@@ -531,6 +723,12 @@ public final class Db {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) { r.ca = rs.getLong(1); r.tickets = rs.getInt(2); }
             }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(SUM(remise),0) FROM ventes WHERE annulee=0" +
+                " AND substr(date_heure,1,10) BETWEEN ? AND ?")) {
+            ps.setString(1, d); ps.setString(2, f);
+            try (ResultSet rs = ps.executeQuery()) { if (rs.next()) r.remises = rs.getLong(1); }
         }
         r.meilleuresVentes = agregats(
             "SELECT l.produit, SUM(l.quantite), SUM(l.prix*l.quantite) FROM lignes_vente l" +

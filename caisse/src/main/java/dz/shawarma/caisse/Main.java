@@ -33,7 +33,7 @@ import java.util.*;
 
 /**
  * Caisse Shawarma +213 V2 — phases 1+2.
- * Vente (3 categories), journal, produits, stock/recettes, rapports,
+ * Vente (4 categories), journal, produits, stock/recettes, rapports,
  * sauvegarde automatique, reglages, calculatrice. 100 % hors ligne.
  * Lancement : java -Xmx512m --module-path <javafx>/lib --add-modules javafx.controls
  *             -cp classes:lib/sqlite-jdbc.jar dz.shawarma.caisse.Main
@@ -58,6 +58,11 @@ public class Main extends Application {
     private ScrollPane gridScroll;
     private final List<VBox> tileNodes = new ArrayList<>();
     private final List<ImageView> tileImages = new ArrayList<>();
+    private final List<Db.Produit> tileProducts = new ArrayList<>();
+    private int selectedTile = 0; // tuile selectionnee au clavier (ecran vente)
+    private Stage calcStage;
+    private int remiseMontant = 0; private String remiseDetail;
+    private Label remiseLabel; private Button attenteBtn;
     private final List<Button> catButtons = new ArrayList<>();
     private final List<Button> sideButtons = new ArrayList<>();
     private String currentScreen = "vente";
@@ -72,6 +77,12 @@ public class Main extends Application {
             System.out.println("SELFTEST produits actifs=" + produits.size());
             for (Db.Produit p : produits)
                 System.out.println("  [" + Db.CATEGORIES[p.categorie] + "] " + p.nom + " = " + p.prix + " DA (" + p.image + ")");
+            int[] parCat = new int[Db.CATEGORIES.length];
+            for (Db.Produit p : produits) parCat[p.categorie]++;
+            System.out.println("SELFTEST categories=" + Arrays.toString(parCat)
+                    + " (attendu [8, 2, 6, 5] sur base fraiche)");
+            if (produits.size() == 21 && !Arrays.equals(parCat, new int[]{8, 2, 6, 5}))
+                throw new IllegalStateException("repartition categories incorrecte");
             List<Db.Ligne> lignes = Arrays.asList(
                     new Db.Ligne("Sandwich shawarma", 350, 2),
                     new Db.Ligne("Tacos shawarma", 550, 1),
@@ -150,6 +161,38 @@ public class Main extends Application {
                     + " copieSecurite=" + securite.getName() + " existe=" + securite.isFile());
             if (nbApres != nbAvant || !securite.isFile())
                 throw new IllegalStateException("restauration incorrecte");
+            // ---- Remise, attente, fond, cloture Z (2026-12-19) ----
+            int idRemise = db.enregistrerVente("Vendeur 1", Arrays.asList(
+                    new Db.Ligne("Tacos shawarma", 550, 2)), 1000, 110, "10 %");
+            Db.Vente vRemise = null;
+            for (Db.Vente v : db.ventes(LocalDate.now(), LocalDate.now())) if (v.id == idRemise) vRemise = v;
+            System.out.println("SELFTEST remise total=" + vRemise.total + " (attendu 990) remise=" + vRemise.remise
+                    + " detail=" + vRemise.remiseDetail + " monnaie=" + vRemise.monnaie);
+            if (vRemise.total != 990 || vRemise.remise != 110) throw new IllegalStateException("remise incorrecte");
+            int attId = db.mettreEnAttente(Arrays.asList(
+                    new Db.Ligne(sandwichId, "Sandwich shawarma", 350, 1),
+                    new Db.Ligne("Canettes", 100, 2)), 50, "50 DA");
+            java.util.List<Db.TicketAttente> att = db.ticketsAttente();
+            System.out.println("SELFTEST attente id=" + attId + " nb=" + att.size()
+                    + " total=" + att.get(0).total + " (attendu 500) lignes=" + att.get(0).lignes.size());
+            if (att.size() != 1 || att.get(0).total != 500 || att.get(0).lignes.size() != 2)
+                throw new IllegalStateException("ticket en attente incorrect");
+            db.supprimerAttente(attId);
+            if (!db.ticketsAttente().isEmpty()) throw new IllegalStateException("suppression attente incorrecte");
+            db.setFondCaisse(2000);
+            Db.Cloture recap = db.recapJour(LocalDate.now(), db.fondCaisse());
+            System.out.println("SELFTEST recap tickets=" + recap.tickets + " CA=" + recap.ca
+                    + " remises=" + recap.remises + " fond=" + recap.fond
+                    + " especesAttendues=" + recap.especesAttendues + " (attendu fond+CA=" + (2000 + recap.ca) + ")");
+            if (recap.especesAttendues != 2000 + recap.ca || recap.remises != 110)
+                throw new IllegalStateException("recap cloture incorrect");
+            Db.Cloture z = db.cloturerJournee(LocalDate.now(), 2000, "Admin");
+            System.out.println("SELFTEST cloture Z date=" + z.date + " CA=" + z.ca
+                    + " especes=" + z.especesAttendues + " historique=" + db.clotures().size());
+            boolean refus = false;
+            try { db.annulerVente(idRemise); } catch (IllegalStateException ex) { refus = true;
+                System.out.println("SELFTEST annulation jour cloture refusee : " + ex.getMessage()); }
+            if (!refus) throw new IllegalStateException("annulation apres cloture non refusee");
             System.out.println("SELFTEST OK");
             db.close();
             return;
@@ -172,7 +215,7 @@ public class Main extends Application {
             winW = Integer.parseInt(wh[0]); winH = Integer.parseInt(wh[1]);
         }
         String catEnv = System.getenv("CAISSE_CATEGORY");
-        if (catEnv != null && catEnv.matches("[1-3]")) currentCategory = Integer.parseInt(catEnv) - 1;
+        if (catEnv != null && catEnv.matches("[1-4]")) currentCategory = Integer.parseInt(catEnv) - 1;
         scene = new Scene(root, winW, winH);
         applyTheme();
         stage.setTitle("Caisse Shawarma +213");
@@ -255,10 +298,11 @@ public class Main extends Application {
         VBox side = new VBox();
         side.getStyleClass().add("sidebar");
         side.setPrefWidth(130);
-        String[][] items = {{"vente", "Vente"}, {"journal", "Journal"}, {"produits", "Produits"},
-                {"stock", "Stock"}, {"rapport", "Rapport"}, {"calcul", "Calcul."}, {"reglages", "Réglages"}};
+        String[][] items = {{"vente", "Vente\nF1"}, {"journal", "Journal\nF2"}, {"produits", "Produits\nF3"},
+                {"stock", "Stock\nF4"}, {"rapport", "Rapport\nF5"}, {"calcul", "Calcul.\nF9"}, {"reglages", "Réglages\nF12"}};
         for (String[] it : items) {
             Button b = new Button(it[1]);
+            b.setWrapText(true); b.setAlignment(Pos.CENTER);
             b.getStyleClass().add("side-btn");
             b.setMaxWidth(Double.MAX_VALUE);
             b.setUserData(it[0]);
@@ -273,7 +317,7 @@ public class Main extends Application {
             int n = db.alertesStock().size();
             for (Button b : sideButtons)
                 if ("stock".equals(b.getUserData()))
-                    b.setText(n > 0 ? "Stock (" + n + ")" : "Stock");
+                    b.setText(n > 0 ? "Stock (" + n + ")\nF4" : "Stock\nF4");
         } catch (Exception ignored) { }
     }
     private void markSidebar() {
@@ -318,7 +362,7 @@ public class Main extends Application {
             b.getStyleClass().add("cat-btn");
             b.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(b, Priority.ALWAYS);
-            b.setOnAction(e -> { currentCategory = idx; refreshGrid(); });
+            b.setOnAction(e -> { currentCategory = idx; selectedTile = 0; refreshGrid(); });
             catButtons.add(b); cats.getChildren().add(b);
         }
         pane.setTop(cats);
@@ -347,7 +391,7 @@ public class Main extends Application {
             if (i == currentCategory) catButtons.get(i).getStyleClass().add("active");
         }
         grid.getChildren().clear();
-        tileNodes.clear(); tileImages.clear();
+        tileNodes.clear(); tileImages.clear(); tileProducts.clear();
         String q = searchField.getText() == null ? "" : searchField.getText().trim().toLowerCase(Locale.ROOT);
         int col = 0, row = 0;
         try {
@@ -365,6 +409,9 @@ public class Main extends Application {
             none.setStyle("-fx-text-fill: white; -fx-font-size: 16px;");
             grid.add(none, 0, 0);
         }
+        if (selectedTile >= tileNodes.size()) selectedTile = 0;
+        if (selectedTile < 0) selectedTile = 0;
+        applyTileSelection();
         layoutTiles();
         Platform.runLater(this::layoutTiles);
     }
@@ -387,9 +434,32 @@ public class Main extends Application {
         name.setPrefHeight(44); name.setMinHeight(44);
         name.setAlignment(Pos.TOP_LEFT);
         tile.getChildren().addAll(price, name);
-        tile.setOnMouseClicked(e -> addToTicket(p));
-        tileNodes.add(tile); tileImages.add(iv);
+        final int idx = tileNodes.size();
+        tile.setOnMouseClicked(e -> { selectedTile = idx; applyTileSelection(); addToTicket(p); });
+        tileNodes.add(tile); tileImages.add(iv); tileProducts.add(p);
         return tile;
+    }
+
+    /** Surligne la tuile selectionnee au clavier (bordure epaisse, voir CSS .tile.selected). */
+    private void applyTileSelection() {
+        for (int i = 0; i < tileNodes.size(); i++) {
+            tileNodes.get(i).getStyleClass().remove("selected");
+            if (i == selectedTile) tileNodes.get(i).getStyleClass().add("selected");
+        }
+    }
+    private void moveSelection(int delta) {
+        if (tileNodes.isEmpty()) return;
+        selectedTile = Math.max(0, Math.min(tileNodes.size() - 1, selectedTile + delta));
+        applyTileSelection();
+    }
+    private void changeSelectedQty(int delta) {
+        if (tileProducts.isEmpty() || selectedTile >= tileProducts.size()) return;
+        Db.Produit p = tileProducts.get(selectedTile);
+        if (delta > 0) { addToTicket(p); return; }
+        Db.Ligne l = ticket.get(p.id);
+        if (l == null) return;
+        if (--l.quantite <= 0) { ticket.remove(p.id); ticketProducts.remove(p.id); }
+        refreshTicket();
     }
 
     /**
@@ -410,7 +480,7 @@ public class Main extends Application {
             tileW = 320; tileH = 400;
         } else {
             // padding grille 12+12, 3 espaces de 10 entre 4 colonnes
-            tileW = Math.min(300, Math.floor((availW - 24 - 30) / 4));
+            tileW = Math.min(220, Math.floor((availW - 24 - 30) / 4));
             // padding grille 8+12, 1 espace de 10 entre 2 lignes
             double maxH = Math.floor((availH - 20 - 10) / 2);
             tileH = Math.min(maxH, Math.floor(tileW * 1.30));
@@ -460,14 +530,26 @@ public class Main extends Application {
         recuField.setStyle("-fx-font-size: 16px;");
         recuField.textProperty().addListener((o, a, b) -> updateMonnaie());
         monnaieLabel = new Label("Monnaie   0 DA"); monnaieLabel.getStyleClass().add("amount");
+        remiseLabel = new Label(); remiseLabel.getStyleClass().add("line");
+        Button remiseBtn = new Button("Remise % / DA");
+        remiseBtn.getStyleClass().add("btn-ghost"); remiseBtn.setMaxWidth(Double.MAX_VALUE);
+        remiseBtn.setOnAction(e -> showRemiseDialog());
+        Button mettreAttente = new Button("Mettre en attente");
+        mettreAttente.getStyleClass().add("btn-ghost"); mettreAttente.setMaxWidth(Double.MAX_VALUE);
+        mettreAttente.setOnAction(e -> mettreTicketEnAttente());
+        attenteBtn = new Button("Tickets en attente");
+        attenteBtn.getStyleClass().add("btn-ghost"); attenteBtn.setMaxWidth(Double.MAX_VALUE);
+        attenteBtn.setOnAction(e -> showAttenteDialog());
         Button valider = new Button("VALIDER (Entrée)");
         valider.getStyleClass().add("btn-primary"); valider.setMaxWidth(Double.MAX_VALUE);
         valider.setOnAction(e -> validateSale());
         Button annuler = new Button("Annuler (Échap)");
         annuler.getStyleClass().add("btn-ghost"); annuler.setMaxWidth(Double.MAX_VALUE);
         annuler.setOnAction(e -> cancelTicket(true));
-        panel.getChildren().addAll(h, scroll, new Separator(), totalLabel,
-                new Label("Reçu :"), recuField, monnaieLabel, valider, annuler);
+        panel.getChildren().addAll(h, scroll, new Separator(), remiseLabel, totalLabel,
+                new Label("Reçu :"), recuField, monnaieLabel, remiseBtn,
+                new HBox(8, mettreAttente, attenteBtn), valider, annuler);
+        HBox.setHgrow(mettreAttente, Priority.ALWAYS); HBox.setHgrow(attenteBtn, Priority.ALWAYS);
         if (db.getBool("impression_active")) {
             Button print = new Button("Imprimer le ticket");
             print.getStyleClass().add("btn-ghost"); print.setMaxWidth(Double.MAX_VALUE);
@@ -483,9 +565,10 @@ public class Main extends Application {
         else l.quantite++;
         refreshTicket();
     }
-    private int ticketTotal() {
+    private int ticketBrut() {
         int t = 0; for (Db.Ligne l : ticket.values()) t += l.sousTotal(); return t;
     }
+    private int ticketTotal() { return Math.max(0, ticketBrut() - remiseMontant); }
     private void refreshTicket() {
         if (ticketBox == null) return;
         ticketBox.getChildren().clear();
@@ -512,7 +595,16 @@ public class Main extends Application {
             HBox row2 = new HBox(8, minus, plus);
             ticketBox.getChildren().add(new VBox(4, row1, row2));
         }
+        if (remiseMontant > ticketBrut()) { remiseMontant = ticketBrut(); }
+        if (remiseLabel != null) remiseLabel.setText(remiseMontant > 0
+                ? "Sous-total " + ticketBrut() + " DA  •  Remise " +
+                  (remiseDetail == null ? "" : "(" + remiseDetail + ") ") + "−" + remiseMontant + " DA"
+                : "");
         totalLabel.setText("TOTAL   " + ticketTotal() + " DA");
+        if (attenteBtn != null) {
+            try { int n = db.ticketsAttente().size();
+                  attenteBtn.setText("En attente (" + n + ")"); } catch (Exception ignored) { }
+        }
         updateMonnaie();
     }
     private int parseRecu() {
@@ -532,9 +624,83 @@ public class Main extends Application {
             a.setHeaderText(null);
             if (a.showAndWait().orElse(ButtonType.NO) != ButtonType.YES) return;
         }
-        ticket.clear(); ticketProducts.clear();
+        ticket.clear(); ticketProducts.clear(); remiseMontant = 0; remiseDetail = null;
         if (recuField != null) recuField.clear();
         refreshTicket();
+    }
+    private void showRemiseDialog() {
+        if (ticket.isEmpty()) { info("Le ticket est vide."); return; }
+        TextField champ = new TextField(remiseMontant > 0 ? String.valueOf(remiseMontant) : "");
+        champ.setPromptText("Ex. 10 pour 10 % ou 100 pour 100 DA");
+        Button pct = new Button("Appliquer en %"), da = new Button("Appliquer en DA"),
+               retirer = new Button("Retirer la remise");
+        VBox box = new VBox(10, new Label("Remise sur le ticket (sous-total " + ticketBrut() + " DA) :"),
+                champ, new HBox(8, pct, da), retirer);
+        box.setPadding(new Insets(14));
+        Stage d = new Stage(); d.setTitle("Remise"); d.initOwner(stage);
+        Scene sc = new Scene(box, 380, 220); sc.getStylesheets().addAll(scene.getStylesheets());
+        d.setScene(sc);
+        pct.setOnAction(e -> {
+            try { int v = Integer.parseInt(champ.getText().trim());
+                  remiseMontant = Math.round(ticketBrut() * Math.max(0, Math.min(100, v)) / 100f);
+                  remiseDetail = v + " %"; refreshTicket(); d.close();
+            } catch (Exception ex) { info("Entrez un pourcentage (ex. 10)."); }
+        });
+        da.setOnAction(e -> {
+            try { int v = Integer.parseInt(champ.getText().trim());
+                  remiseMontant = Math.max(0, Math.min(ticketBrut(), v));
+                  remiseDetail = v + " DA"; refreshTicket(); d.close();
+            } catch (Exception ex) { info("Entrez un montant en DA (ex. 100)."); }
+        });
+        retirer.setOnAction(e -> { remiseMontant = 0; remiseDetail = null; refreshTicket(); d.close(); });
+        d.show();
+    }
+    private void mettreTicketEnAttente() {
+        if (ticket.isEmpty()) { info("Le ticket est vide."); return; }
+        try {
+            int id = db.mettreEnAttente(new ArrayList<>(ticket.values()), remiseMontant, remiseDetail);
+            ticket.clear(); ticketProducts.clear(); remiseMontant = 0; remiseDetail = null;
+            if (recuField != null) recuField.clear();
+            refreshTicket();
+            info("Ticket mis en attente (N°" + id + "). Rappelez-le avec le bouton « En attente ».");
+        } catch (Exception e) { error(e); }
+    }
+    private void showAttenteDialog() {
+        try {
+            List<Db.TicketAttente> liste = db.ticketsAttente();
+            VBox box = new VBox(10); box.setPadding(new Insets(14));
+            if (liste.isEmpty()) box.getChildren().add(new Label("Aucun ticket en attente."));
+            Stage d = new Stage(); d.setTitle("Tickets en attente"); d.initOwner(stage);
+            for (Db.TicketAttente t : liste) {
+                String heure = t.dateHeure.length() > 16 ? t.dateHeure.substring(11, 16) : t.dateHeure;
+                Label l = new Label("N°" + t.id + "  •  " + heure + "  •  " + t.total + " DA" +
+                        (t.remise > 0 ? "  (remise −" + t.remise + " DA)" : ""));
+                l.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
+                Button rappeler = new Button("Rappeler"), supprimer = new Button("Supprimer");
+                rappeler.setOnAction(e -> {
+                    if (!ticket.isEmpty()) { info("Validez ou annulez d'abord le ticket en cours."); return; }
+                    try {
+                        ticket.clear(); ticketProducts.clear();
+                        for (Db.Ligne lg : t.lignes) {
+                            ticket.put(lg.produitId > 0 ? lg.produitId : -lg.hashCode(), lg);
+                            for (Db.Produit pr : db.produits(false))
+                                if (pr.id == lg.produitId) ticketProducts.put(pr.id, pr);
+                        }
+                        remiseMontant = t.remise; remiseDetail = t.remiseDetail;
+                        db.supprimerAttente(t.id);
+                        refreshTicket(); d.close();
+                    } catch (Exception ex) { error(ex); }
+                });
+                supprimer.setOnAction(e -> {
+                    try { db.supprimerAttente(t.id); d.close(); showAttenteDialog(); refreshTicket(); }
+                    catch (Exception ex) { error(ex); }
+                });
+                box.getChildren().add(new VBox(4, l, new HBox(8, rappeler, supprimer)));
+            }
+            ScrollPane sp = new ScrollPane(box); sp.setFitToWidth(true);
+            Scene sc = new Scene(sp, 420, 420); sc.getStylesheets().addAll(scene.getStylesheets());
+            d.setScene(sc); d.show();
+        } catch (Exception e) { error(e); }
     }
     private void validateSale() {
         if (ticket.isEmpty()) { info("Le ticket est vide."); return; }
@@ -544,8 +710,8 @@ public class Main extends Application {
         if (recu == 0) recu = total;
         try {
             List<Db.Ligne> lignes = new ArrayList<>(ticket.values());
-            int id = db.enregistrerVente(currentUser, lignes, recu);
-            ticket.clear(); ticketProducts.clear(); recuField.clear(); refreshTicket();
+            int id = db.enregistrerVente(currentUser, lignes, recu, remiseMontant, remiseDetail);
+            ticket.clear(); ticketProducts.clear(); remiseMontant = 0; remiseDetail = null; recuField.clear(); refreshTicket();
             info("Vente enregistrée — ticket N°" + id + " • Total " + total +
                     " DA • Monnaie " + (recu - total) + " DA");
         } catch (Exception e) { error(e); }
@@ -581,7 +747,9 @@ public class Main extends Application {
         TableColumn<Db.Vente, String> cRecu = col("Reçu", v -> v.recu + " DA");
         TableColumn<Db.Vente, String> cMon = col("Monnaie", v -> v.monnaie + " DA");
         TableColumn<Db.Vente, String> cEtat = col("État", v -> v.annulee ? "Annulée" : "Valide");
-        table.getColumns().addAll(cId, cDate, cVend, cTotal, cRecu, cMon, cEtat);
+        TableColumn<Db.Vente, String> cRemise = col("Remise",
+                v -> v.remise > 0 ? "−" + v.remise + " DA" : "—");
+        table.getColumns().addAll(cId, cDate, cVend, cTotal, cRemise, cRecu, cMon, cEtat);
         TextArea detail = new TextArea("Cliquez sur un ticket pour voir le détail.");
         detail.setEditable(false); detail.setPrefHeight(180);
         detail.setStyle("-fx-font-size: 16px;");
@@ -607,6 +775,8 @@ public class Main extends Application {
             for (Db.Ligne l : v.lignes)
                 sb.append(l.quantite).append(" × ").append(l.produit)
                   .append("   ").append(l.sousTotal()).append(" DA\n");
+            if (v.remise > 0) sb.append("Remise ").append(v.remiseDetail == null ? "" : "(" + v.remiseDetail + ") ")
+                    .append("−").append(v.remise).append(" DA\n");
             sb.append("\nTOTAL ").append(v.total).append(" DA • Reçu ").append(v.recu)
               .append(" DA • Monnaie ").append(v.monnaie).append(" DA");
             detail.setText(sb.toString());
@@ -634,7 +804,12 @@ public class Main extends Application {
         pane.setTop(top);
         BorderPane.setMargin(table, new Insets(14, 0, 14, 0));
         pane.setCenter(table);
-        pane.setBottom(new VBox(10, detail, new HBox(10, annulerVente, reimprimer)));
+        Button clotureBtn = new Button("Clôture de journée (Z)");
+        clotureBtn.getStyleClass().add("btn-primary");
+        clotureBtn.setOnAction(e -> showClotureDialog());
+        Button histoBtn = new Button("Historique des clôtures");
+        histoBtn.setOnAction(e -> showCloturesDialog());
+        pane.setBottom(new VBox(10, detail, new HBox(10, annulerVente, reimprimer, clotureBtn, histoBtn)));
         reload.run();
         return pane;
     }
@@ -1055,7 +1230,8 @@ public class Main extends Application {
             try {
                 Db.Rapport r = db.rapport(debut.getValue(), fin.getValue());
                 kpis.setText("Chiffre d'affaires : " + r.ca + " DA    •    Tickets : " + r.tickets
-                        + "    •    Ticket moyen : " + fmt(r.ticketMoyen()) + " DA");
+                        + "    •    Ticket moyen : " + fmt(r.ticketMoyen()) + " DA"
+                        + "    •    Remises : −" + r.remises + " DA");
                 marge.setText("Marge brute estimée : " + fmt(r.margeEstimee()) + " DA"
                         + "  (coût ingrédients estimé " + fmt(r.coutEstime) + " DA sur "
                         + fmt(r.caCouvert) + " DA de ventes couvertes par une recette — couverture "
@@ -1083,7 +1259,12 @@ public class Main extends Application {
         filtres.setAlignment(Pos.CENTER_LEFT);
         for (javafx.scene.Node n : filtres.getChildren())
             if (n instanceof Label) n.setStyle("-fx-text-fill: white; -fx-font-size: 15px;");
-        pane.setTop(new VBox(10, h, filtres, kpis, marge, comparaison));
+        Button clotureBtn = new Button("Clôture de journée (Z)");
+        clotureBtn.getStyleClass().add("btn-primary");
+        clotureBtn.setOnAction(e -> showClotureDialog());
+        Button histoBtn = new Button("Historique des clôtures");
+        histoBtn.setOnAction(e -> showCloturesDialog());
+        pane.setTop(new VBox(10, h, filtres, kpis, marge, comparaison, new HBox(10, clotureBtn, histoBtn)));
         ScrollPane scroll = new ScrollPane(contenu);
         scroll.setFitToWidth(true);
         scroll.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
@@ -1120,6 +1301,15 @@ public class Main extends Application {
         rouleau.getSelectionModel().select(db.getSetting("largeur_rouleau", "80"));
         rouleau.setOnAction(e -> {
             try { db.setSetting("largeur_rouleau", rouleau.getValue()); } catch (Exception ex) { error(ex); }
+        });
+        TextField fondField = new TextField(String.valueOf(db.fondCaisse()));
+        fondField.setPromptText("Fond de caisse du matin (DA)");
+        fondField.setMaxWidth(260);
+        Button setFond = new Button("Enregistrer le fond de caisse");
+        setFond.setOnAction(e -> {
+            try { db.setFondCaisse(Integer.parseInt(fondField.getText().trim()));
+                  info("Fond de caisse enregistré : " + db.fondCaisse() + " DA.");
+            } catch (Exception ex) { info("Entrez le fond en DA (ex. 2000)."); }
         });
         Button testPrint = new Button("Imprimer un ticket test");
         testPrint.setOnAction(e -> printTicket(null));
@@ -1206,6 +1396,7 @@ public class Main extends Application {
         majBackupLabels.run();
         box.getChildren().addAll(h, label("Thème"), theme, pin, tactile, impression,
                 label("Largeur du rouleau papier (mm)"), rouleau, testPrint,
+                new Separator(), label("Fond de caisse du matin (DA)"), fondField, setFond,
                 new Separator(), label("Code PIN administrateur"), pinField, setPin,
                 new Separator(), bh, dossierLabel, choisirDossier, autoBackup,
                 new HBox(10, sauvegarder, restaurer), statutLabel,
@@ -1227,9 +1418,81 @@ public class Main extends Application {
         scene.getStylesheets().add(getClass().getResource(css).toExternalForm());
     }
 
+    // ---------------- Cloture de journee (Z) ----------------
+    private String texteZ(Db.Cloture c) {
+        return "SHAWARMA +213 — CLÔTURE DE JOURNÉE (Z)\n"
+            + "Date : " + c.date + (c.dateHeure == null ? "" : "  •  clôturée le " + c.dateHeure) + "\n"
+            + "Tickets valides : " + c.tickets + "\n"
+            + "Chiffre d'affaires (net) : " + c.ca + " DA\n"
+            + "Remises accordées : −" + c.remises + " DA (déjà déduites du CA)\n"
+            + "Annulations : " + c.annulations + "\n"
+            + "Fond de caisse du matin : " + c.fond + " DA\n"
+            + "ESPÈCES ATTENDUES DANS LE TIROIR : " + c.especesAttendues + " DA";
+    }
+    private void printZ(Db.Cloture c) {
+        if (db.getBool("impression_active"))
+            info(texteZ(c) + "\n\n(Impression XP-470B : branchement finalisé avec le papier, "
+                    + "rouleau " + db.getSetting("largeur_rouleau", "80") + " mm.)");
+        else info(texteZ(c) + "\n\nImpression désactivée : activez-la dans Réglages (F12) pour réimprimer le Z.");
+    }
+    private void showClotureDialog() {
+        try {
+            if (db.estCloture(LocalDate.now())) {
+                info("La journée d'aujourd'hui est déjà clôturée. Consultez l'historique des clôtures.");
+                return;
+            }
+            TextField fond = new TextField(String.valueOf(db.fondCaisse()));
+            fond.setPromptText("Fond de caisse du matin (DA)");
+            Label recap = new Label(); recap.setStyle("-fx-font-size: 16px;");
+            Runnable maj = () -> {
+                try { int f = Integer.parseInt(fond.getText().trim());
+                      recap.setText(texteZ(db.recapJour(LocalDate.now(), f)));
+                } catch (Exception ex) { recap.setText("Entrez le fond de caisse en DA."); }
+            };
+            fond.textProperty().addListener((o, a, b) -> maj.run()); maj.run();
+            Button confirmer = new Button("Clôturer la journée (Z)");
+            confirmer.getStyleClass().add("btn-primary");
+            VBox box = new VBox(12, new Label("Fond de caisse du matin (DA) :"), fond, recap, confirmer,
+                    new Label("Après clôture, les ventes du jour ne pourront plus être annulées ni modifiées."));
+            box.setPadding(new Insets(16));
+            Stage d = new Stage(); d.setTitle("Clôture de journée (Z)"); d.initOwner(stage);
+            Scene sc = new Scene(box, 520, 460); sc.getStylesheets().addAll(scene.getStylesheets());
+            d.setScene(sc);
+            confirmer.setOnAction(e -> {
+                try {
+                    int f = Integer.parseInt(fond.getText().trim());
+                    db.setFondCaisse(f);
+                    Db.Cloture c = db.cloturerJournee(LocalDate.now(), f, currentUser);
+                    d.close(); printZ(c);
+                } catch (Exception ex) { error(ex); }
+            });
+            d.show();
+        } catch (Exception e) { error(e); }
+    }
+    private void showCloturesDialog() {
+        try {
+            List<Db.Cloture> liste = db.clotures();
+            VBox box = new VBox(10); box.setPadding(new Insets(14));
+            if (liste.isEmpty()) box.getChildren().add(new Label("Aucune clôture enregistrée."));
+            for (Db.Cloture c : liste) {
+                Label l = new Label(c.date + "  •  " + c.tickets + " tickets  •  CA " + c.ca
+                        + " DA  •  espèces attendues " + c.especesAttendues + " DA");
+                l.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+                Button reimp = new Button("Réimprimer le Z");
+                reimp.setOnAction(e -> printZ(c));
+                box.getChildren().add(new VBox(4, l, reimp));
+            }
+            Stage d = new Stage(); d.setTitle("Historique des clôtures"); d.initOwner(stage);
+            ScrollPane sp = new ScrollPane(box); sp.setFitToWidth(true);
+            Scene sc = new Scene(sp, 560, 440); sc.getStylesheets().addAll(scene.getStylesheets());
+            d.setScene(sc); d.show();
+        } catch (Exception e) { error(e); }
+    }
+
     // ---------------- Calculatrice ----------------
     private void showCalculator() {
-        Stage calc = new Stage();
+        if (calcStage != null && calcStage.isShowing()) { calcStage.close(); return; }
+        Stage calc = new Stage(); calcStage = calc;
         calc.setTitle("Calculatrice");
         TextField display = new TextField("0");
         display.setEditable(false); display.getStyleClass().add("calc-display");
@@ -1311,20 +1574,52 @@ public class Main extends Application {
     private void installShortcuts() {
         scene.getAccelerators().put(
                 new KeyCodeCombination(KeyCode.DIGIT1, KeyCombination.CONTROL_DOWN),
-                () -> { showScreen("vente"); currentCategory = 0; refreshGrid(); });
+                () -> { showScreen("vente"); currentCategory = 0; selectedTile = 0; refreshGrid(); });
         scene.getAccelerators().put(
                 new KeyCodeCombination(KeyCode.DIGIT2, KeyCombination.CONTROL_DOWN),
-                () -> { showScreen("vente"); currentCategory = 1; refreshGrid(); });
+                () -> { showScreen("vente"); currentCategory = 1; selectedTile = 0; refreshGrid(); });
         scene.getAccelerators().put(
                 new KeyCodeCombination(KeyCode.DIGIT3, KeyCombination.CONTROL_DOWN),
-                () -> { showScreen("vente"); currentCategory = 2; refreshGrid(); });
+                () -> { showScreen("vente"); currentCategory = 2; selectedTile = 0; refreshGrid(); });
+        scene.getAccelerators().put(
+                new KeyCodeCombination(KeyCode.DIGIT4, KeyCombination.CONTROL_DOWN),
+                () -> { showScreen("vente"); currentCategory = 3; selectedTile = 0; refreshGrid(); });
         scene.getAccelerators().put(
                 new KeyCodeCombination(KeyCode.F, KeyCombination.CONTROL_DOWN),
                 () -> { showScreen("vente"); searchField.requestFocus(); searchField.selectAll(); });
         scene.setOnKeyPressed(e -> {
-            if (e.getCode() == KeyCode.ESCAPE && "vente".equals(currentScreen)) cancelTicket(true);
-            else if (e.getCode() == KeyCode.ENTER && "vente".equals(currentScreen)
-                    && !(scene.getFocusOwner() instanceof TextField)) validateSale();
+            // Touches de fonction : navigation sans souris, partout.
+            switch (e.getCode()) {
+                case F1: showScreen("vente"); e.consume(); return;
+                case F2: showScreen("journal"); e.consume(); return;
+                case F3: showScreen("produits"); e.consume(); return;
+                case F4: showScreen("stock"); e.consume(); return;
+                case F5: showScreen("rapport"); e.consume(); return;
+                case F9: showCalculator(); e.consume(); return;
+                case F12: showScreen("reglages"); e.consume(); return;
+                default: break;
+            }
+            if (!"vente".equals(currentScreen)) return;
+            if (e.getCode() == KeyCode.ESCAPE) { cancelTicket(true); return; }
+            // Dans un champ de saisie, les touches gardent leur comportement normal.
+            Object focus = scene.getFocusOwner();
+            if (focus instanceof TextInputControl || focus instanceof ComboBox
+                    || focus instanceof DatePicker) {
+                if (e.getCode() == KeyCode.ENTER && focus == recuField) validateSale();
+                return;
+            }
+            switch (e.getCode()) {
+                case LEFT:  moveSelection(-1); e.consume(); break;
+                case RIGHT: moveSelection(1); e.consume(); break;
+                case UP:    moveSelection(-4); e.consume(); break;
+                case DOWN:  moveSelection(4); e.consume(); break;
+                case ADD: case PLUS: case EQUALS:
+                    changeSelectedQty(1); e.consume(); break;
+                case SUBTRACT: case MINUS:
+                    changeSelectedQty(-1); e.consume(); break;
+                case ENTER: validateSale(); e.consume(); break;
+                default: break;
+            }
         });
     }
 
