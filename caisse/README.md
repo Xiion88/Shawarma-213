@@ -5,7 +5,7 @@ Application de caisse **100 % hors ligne**, en français, pour le PC du magasin
 Heap plafonné à 512 Mo, pictogrammes 512 px : pensée pour rester légère.
 
 > **Installeur :** télécharger `Caisse-Shawarma-213-V2-21-articles.zip` depuis la
-> release `caisse-v2.0-essai` de ce dépôt, décompresser, puis lancer le Setup
+> release `caisse-v2.0` de ce dépôt, décompresser, puis lancer le Setup
 > contenu dans l'archive. SHA256 du Setup V2 :
 > `06c10c1745fe31a6d20d8fea3675636e25cadf9780a22484f7211f6702cabf05`
 
