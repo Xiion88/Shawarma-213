@@ -1,4 +1,4 @@
-; Caisse Shawarma +213 V2 - installeur universel Windows 32/64 bits (NSIS)
+; Caisse Shawarma +213 V2.3 - installeur universel Windows 32/64 bits (NSIS)
 ; Construit depuis Linux avec makensis. Runtime Java 11 + JavaFX embarque (hors ligne).
 ; Les donnees (%ProgramData%\Shawarma213\Caisse) ne sont JAMAIS touchees.
 
@@ -33,11 +33,15 @@ BrandingText "SHAWARMA +213 - ORIGINAL TASTE"
 
 !insertmacro MUI_LANGUAGE "French"
 
-VIProductVersion "2.2.0.0"
+VIProductVersion "2.3.0.0"
 VIAddVersionKey "ProductName" "Caisse Shawarma +213"
-VIAddVersionKey "CompanyName" "Shawarma +213"
+VIAddVersionKey "CompanyName" "SHAWARMA +213"
 VIAddVersionKey "FileDescription" "Installeur Caisse Shawarma +213 (Windows 7/10, 32 et 64 bits, hors ligne)"
-VIAddVersionKey "FileVersion" "2.2.0.0"
+VIAddVersionKey "FileVersion" "2.3.0.0"
+VIAddVersionKey "ProductVersion" "2.3.0.0"
+VIAddVersionKey "InternalName" "Caisse-Shawarma-213-Setup"
+VIAddVersionKey "OriginalFilename" "Caisse-Shawarma-213-Setup.exe"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 SHAWARMA +213"
 
 Section "Caisse Shawarma +213" SecMain
   SetOutPath "$INSTDIR"
@@ -81,7 +85,7 @@ Section "Caisse Shawarma +213" SecMain
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "UninstallString" "$\"$INSTDIR\Desinstaller.exe$\""
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayIcon" "$INSTDIR\caisse.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "Publisher" "Shawarma +213"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayVersion" "2.2"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayVersion" "2.3"
 SectionEnd
 
 Section "Uninstall"

@@ -1,8 +1,8 @@
 package dz.shawarma.caisse;
 
-import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.io.*;
+import java.nio.file.*;
+import java.util.zip.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -14,8 +14,14 @@ import java.util.*;
 
 /** Base SQLite locale : produits, ventes, reglages, utilisateurs. 100 % hors ligne. */
 public final class Db {
+    // 5 pages de vente. La 5e, Pack & Promotion (index 4, 2026-12-19),
+    // demarre VIDE : l'admin y ajoute un pack hebdomadaire / une promotion
+    // quand il veut. Un pack = UN produit a UN prix fixe, composition libre
+    // en texte (sandwich + plat + toumia + boisson...) : la regle
+    // "chaque article son prix" ne s'applique pas a l'interieur du pack.
     public static final String[] CATEGORIES = {
-        "Sandwichs & Tacos", "Poutines", "Box & Plats", "Suppléments & Boissons"
+        "Sandwichs & Tacos", "Poutines", "Box & Plats", "Suppléments & Boissons",
+        "Pack & Promotion"
     };
     private Connection conn;
     public final File dataDir;
@@ -54,12 +60,19 @@ public final class Db {
         } catch (Exception ignored) { }
         Class.forName("org.sqlite.JDBC");
         conn = DriverManager.getConnection("jdbc:sqlite:" + new File(dir, "caisse.db").getAbsolutePath());
+        initSchema();
+    }
+
+    /** Schema + migrations + seeds. Rejoue aussi apres restauration d'une
+     *  ancienne sauvegarde, pour qu'elle s'ouvre sans perte. */
+    private void initSchema() throws Exception {
         try (Statement st = conn.createStatement()) {
             st.execute("PRAGMA journal_mode=WAL");
             st.execute("PRAGMA foreign_keys=ON");
             st.execute("CREATE TABLE IF NOT EXISTS produits(id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 "nom TEXT NOT NULL, prix INTEGER NOT NULL, categorie INTEGER NOT NULL," +
-                "image TEXT, actif INTEGER NOT NULL DEFAULT 1, ordre INTEGER NOT NULL DEFAULT 0)");
+                "image TEXT, actif INTEGER NOT NULL DEFAULT 1, ordre INTEGER NOT NULL DEFAULT 0," +
+                "composition TEXT NOT NULL DEFAULT '')");
             st.execute("CREATE TABLE IF NOT EXISTS ventes(id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 "date_heure TEXT NOT NULL, vendeur TEXT NOT NULL, total INTEGER NOT NULL," +
                 "recu INTEGER NOT NULL, monnaie INTEGER NOT NULL, annulee INTEGER NOT NULL DEFAULT 0)");
@@ -76,9 +89,15 @@ public final class Db {
             st.execute("CREATE TABLE IF NOT EXISTS mouvements_stock(id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 "date_heure TEXT NOT NULL, ingredient_id INTEGER NOT NULL REFERENCES ingredients(id)," +
                 "type TEXT NOT NULL, quantite REAL NOT NULL, motif TEXT, utilisateur TEXT)");
+            // Achats quotidiens (2026-12-19) : article libre (depense seule,
+            // ingredient_id NULL) OU lie a un ingredient de stock. Ancienne
+            // table (ingredient obligatoire) migree par migrerAchats().
             st.execute("CREATE TABLE IF NOT EXISTS achats(id INTEGER PRIMARY KEY AUTOINCREMENT," +
-                "date_heure TEXT NOT NULL, fournisseur TEXT, ingredient_id INTEGER NOT NULL REFERENCES ingredients(id)," +
-                "quantite REAL NOT NULL, cout_total REAL NOT NULL)");
+                "date_heure TEXT NOT NULL, fournisseur TEXT, ingredient_id INTEGER REFERENCES ingredients(id)," +
+                "quantite REAL NOT NULL, cout_total REAL NOT NULL," +
+                "article TEXT NOT NULL DEFAULT '', categorie TEXT NOT NULL DEFAULT 'Ingrédients'," +
+                "unite TEXT NOT NULL DEFAULT 'pièce', prix_unitaire REAL NOT NULL DEFAULT 0," +
+                "note TEXT, utilisateur TEXT)");
             st.execute("CREATE TABLE IF NOT EXISTS recettes(produit_id INTEGER NOT NULL REFERENCES produits(id)," +
                 "ingredient_id INTEGER NOT NULL REFERENCES ingredients(id), quantite REAL NOT NULL," +
                 "PRIMARY KEY(produit_id, ingredient_id))");
@@ -108,10 +127,74 @@ public final class Db {
             st.execute("CREATE TABLE IF NOT EXISTS lignes_attente(id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 "ticket_id INTEGER NOT NULL REFERENCES tickets_attente(id), produit TEXT NOT NULL," +
                 "prix INTEGER NOT NULL, quantite INTEGER NOT NULL, produit_id INTEGER)");
+            // Migration 2026-12-19 : composition libre (packs/promotions).
+            // Texte descriptif seulement, prix toujours manuel. Les lignes de
+            // vente/attente gardent une copie au moment de la vente.
+            for (String table : new String[]{"produits", "lignes_vente", "lignes_attente"}) {
+                boolean hasComposition = false;
+                try (ResultSet rs = st.executeQuery("PRAGMA table_info(" + table + ")")) {
+                    while (rs.next()) if ("composition".equals(rs.getString("name"))) hasComposition = true;
+                }
+                if (!hasComposition)
+                    st.execute("ALTER TABLE " + table + " ADD COLUMN composition TEXT NOT NULL DEFAULT ''");
+            }
+            migrerAchats(st);
+            // Cloture Z : total des achats du jour (informatif, hors especes
+            // attendues : un achat peut etre paye hors tiroir).
+            boolean hasAchatsCloture = false;
+            try (ResultSet rs = st.executeQuery("PRAGMA table_info(clotures)")) {
+                while (rs.next()) if ("achats".equals(rs.getString("name"))) hasAchatsCloture = true;
+            }
+            if (!hasAchatsCloture)
+                st.execute("ALTER TABLE clotures ADD COLUMN achats INTEGER NOT NULL DEFAULT 0");
         }
         seedIfEmpty();
         migrerCategoriesV2();
         seedIngredients();
+    }
+
+    /** Migration achats quotidiens : ancienne table = ingredient
+     *  obligatoire, sans article/categorie/unite/prix unitaire/note.
+     *  Recree la table (ingredient_id nullable) en conservant chaque
+     *  ancien achat : article/unite repris de l'ingredient, categorie
+     *  Ingrédients, prix unitaire = cout total / quantite. */
+    private void migrerAchats(Statement st) throws Exception {
+        boolean ingredientNotNull = false, hasArticle = false;
+        try (ResultSet rs = st.executeQuery("PRAGMA table_info(achats)")) {
+            while (rs.next()) {
+                if ("ingredient_id".equals(rs.getString("name")))
+                    ingredientNotNull = rs.getInt("notnull") == 1;
+                if ("article".equals(rs.getString("name"))) hasArticle = true;
+            }
+        }
+        if (!ingredientNotNull && hasArticle) return;
+        st.execute("PRAGMA foreign_keys=OFF");
+        try {
+            st.execute("DROP TABLE IF EXISTS achats_migration");
+            st.execute("CREATE TABLE achats_migration(id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "date_heure TEXT NOT NULL, fournisseur TEXT, ingredient_id INTEGER REFERENCES ingredients(id)," +
+                "quantite REAL NOT NULL, cout_total REAL NOT NULL," +
+                "article TEXT NOT NULL DEFAULT '', categorie TEXT NOT NULL DEFAULT 'Ingrédients'," +
+                "unite TEXT NOT NULL DEFAULT 'pièce', prix_unitaire REAL NOT NULL DEFAULT 0," +
+                "note TEXT, utilisateur TEXT)");
+            if (hasArticle) {
+                st.execute("INSERT INTO achats_migration(id,date_heure,fournisseur,ingredient_id,quantite," +
+                    "cout_total,article,categorie,unite,prix_unitaire,note,utilisateur) " +
+                    "SELECT id,date_heure,fournisseur,ingredient_id,quantite,cout_total,article,categorie," +
+                    "unite,prix_unitaire,note,utilisateur FROM achats");
+            } else {
+                st.execute("INSERT INTO achats_migration(id,date_heure,fournisseur,ingredient_id,quantite," +
+                    "cout_total,article,categorie,unite,prix_unitaire) " +
+                    "SELECT a.id,a.date_heure,a.fournisseur,a.ingredient_id,a.quantite,a.cout_total," +
+                    "COALESCE(i.nom,'Ingrédient'),'Ingrédients',COALESCE(i.unite,'pièce')," +
+                    "CASE WHEN a.quantite>0 THEN a.cout_total/a.quantite ELSE 0 END " +
+                    "FROM achats a LEFT JOIN ingredients i ON i.id=a.ingredient_id");
+            }
+            st.execute("DROP TABLE achats");
+            st.execute("ALTER TABLE achats_migration RENAME TO achats");
+        } finally {
+            st.execute("PRAGMA foreign_keys=ON");
+        }
     }
 
     private void seedIfEmpty() throws Exception {
@@ -159,12 +242,12 @@ public final class Db {
             }
             ps.executeBatch();
         }
-        setSetting("theme", "vert-orange");
+        setSetting("theme", "verre-ios");
         setSetting("pin_actif", "0");
         setSetting("impression_active", "0");
         setSetting("largeur_rouleau", "80");
         setSetting("mode_tactile", "0");
-        setSetting("categories_v2", "1"); // base fraiche : deja en 4 categories
+        setSetting("categories_v2", "1"); // base fraiche : deja en categories actuelles (Pack vide)
         // Utilisateurs par defaut : 1 admin + 4 vendeurs (PIN a definir par l'admin)
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO utilisateurs(nom,role) VALUES(?,?)")) {
@@ -195,7 +278,7 @@ public final class Db {
 
     // ---------- Produits ----------
     public static final class Produit {
-        public int id, prix, categorie, ordre; public String nom, image; public boolean actif;
+        public int id, prix, categorie, ordre; public String nom, image, composition; public boolean actif;
     }
     public List<Produit> produits(boolean actifsSeulement) throws Exception {
         List<Produit> out = new ArrayList<>();
@@ -207,40 +290,91 @@ public final class Db {
                 p.id = rs.getInt("id"); p.nom = rs.getString("nom"); p.prix = rs.getInt("prix");
                 p.categorie = rs.getInt("categorie"); p.image = rs.getString("image");
                 p.actif = rs.getInt("actif") == 1; p.ordre = rs.getInt("ordre");
+                p.composition = rs.getString("composition");
                 out.add(p);
             }
         }
         return out;
     }
+    /** Un produit par id, ou null s'il n'existe plus. */
+    public Produit produit(int id) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM produits WHERE id=?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                Produit p = new Produit();
+                p.id = rs.getInt("id"); p.nom = rs.getString("nom"); p.prix = rs.getInt("prix");
+                p.categorie = rs.getInt("categorie"); p.image = rs.getString("image");
+                p.actif = rs.getInt("actif") == 1; p.ordre = rs.getInt("ordre");
+                p.composition = rs.getString("composition");
+                return p;
+            }
+        }
+    }
     public int ajouterProduit(String nom, int prix, int categorie, String image, boolean actif) throws Exception {
+        return ajouterProduit(nom, prix, categorie, image, actif, "");
+    }
+    public int ajouterProduit(String nom, int prix, int categorie, String image, boolean actif,
+                              String composition) throws Exception {
+        if (prix <= 0) throw new IllegalArgumentException("Le prix doit être supérieur à 0 DA.");
+        if (categorie < 0 || categorie >= CATEGORIES.length)
+            throw new IllegalArgumentException("Catégorie invalide.");
         try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO produits(nom,prix,categorie,image,actif,ordre) VALUES(?,?,?,?,?," +
+                "INSERT INTO produits(nom,prix,categorie,image,actif,composition,ordre) VALUES(?,?,?,?,?,?," +
                 "(SELECT COALESCE(MAX(ordre),0)+1 FROM produits))", Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, nom); ps.setInt(2, prix); ps.setInt(3, categorie);
-            ps.setString(4, image); ps.setInt(5, actif ? 1 : 0); ps.executeUpdate();
+            ps.setString(4, image); ps.setInt(5, actif ? 1 : 0);
+            ps.setString(6, composition == null ? "" : composition.trim()); ps.executeUpdate();
             try (ResultSet rs = ps.getGeneratedKeys()) { return rs.next() ? rs.getInt(1) : -1; }
         }
     }
     public void modifierProduit(int id, String nom, int prix, int categorie, String image, boolean actif) throws Exception {
+        Produit actuel = produit(id);
+        modifierProduit(id, nom, prix, categorie, image, actif,
+                actuel == null ? "" : actuel.composition);
+    }
+    public void modifierProduit(int id, String nom, int prix, int categorie, String image, boolean actif,
+                                String composition) throws Exception {
+        if (prix <= 0) throw new IllegalArgumentException("Le prix doit être supérieur à 0 DA.");
+        if (categorie < 0 || categorie >= CATEGORIES.length)
+            throw new IllegalArgumentException("Catégorie invalide.");
         try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE produits SET nom=?,prix=?,categorie=?,image=?,actif=? WHERE id=?")) {
+                "UPDATE produits SET nom=?,prix=?,categorie=?,image=?,actif=?,composition=? WHERE id=?")) {
             ps.setString(1, nom); ps.setInt(2, prix); ps.setInt(3, categorie);
-            ps.setString(4, image); ps.setInt(5, actif ? 1 : 0); ps.setInt(6, id);
+            ps.setString(4, image); ps.setInt(5, actif ? 1 : 0);
+            ps.setString(6, composition == null ? "" : composition.trim()); ps.setInt(7, id);
             ps.executeUpdate();
+        }
+    }
+    /** Change uniquement le prix courant d'un produit existant.
+     *  Les ventes déjà enregistrées gardent leur prix dans lignes_vente :
+     *  l'historique (journal, rapports, clôtures) n'est jamais réécrit. */
+    public void modifierPrixProduit(int id, int prix) throws Exception {
+        if (prix <= 0) throw new IllegalArgumentException("Le prix doit être supérieur à 0 DA.");
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE produits SET prix=? WHERE id=?")) {
+            ps.setInt(1, prix); ps.setInt(2, id);
+            if (ps.executeUpdate() == 0)
+                throw new IllegalArgumentException("Produit introuvable.");
         }
     }
 
     // ---------- Ventes ----------
     public static final class Ligne {
-        public String produit; public int prix, quantite, produitId;
-        public Ligne(String p, int pr, int q) { produit = p; prix = pr; quantite = q; }
+        public String produit, composition; public int prix, quantite, produitId;
+        public Ligne(String p, int pr, int q) { produit = p; prix = pr; quantite = q; composition = ""; }
         public Ligne(int produitId, String p, int pr, int q) {
+            this.produitId = produitId; produit = p; prix = pr; quantite = q; composition = "";
+        }
+        public Ligne(int produitId, String p, int pr, int q, String composition) {
             this.produitId = produitId; produit = p; prix = pr; quantite = q;
+            this.composition = composition == null ? "" : composition;
         }
         public int sousTotal() { return prix * quantite; }
     }
     public static final class Vente {
-        public int id, total, recu, monnaie, remise; public String dateHeure, vendeur, remiseDetail; public boolean annulee;
+        public int id, total, recu, monnaie, remise;
+        public String dateHeure, vendeur, remiseDetail; public boolean annulee;
         public List<Ligne> lignes = new ArrayList<>();
     }
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -258,10 +392,12 @@ public final class Db {
         boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
         try {
             int id;
+            LocalDateTime maintenant = LocalDateTime.now();
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO ventes(date_heure,vendeur,total,recu,monnaie,remise,remise_detail) VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO ventes(date_heure,vendeur,total,recu,monnaie,remise,remise_detail)" +
+                    " VALUES(?,?,?,?,?,?,?)",
                     Statement.RETURN_GENERATED_KEYS)) {
-                ps.setString(1, LocalDateTime.now().format(FMT));
+                ps.setString(1, maintenant.format(FMT));
                 ps.setString(2, vendeur); ps.setInt(3, total);
                 ps.setInt(4, recu); ps.setInt(5, Math.max(0, recu - total));
                 ps.setInt(6, remise); ps.setString(7, remiseDetail);
@@ -269,11 +405,12 @@ public final class Db {
                 try (ResultSet rs = ps.getGeneratedKeys()) { id = rs.next() ? rs.getInt(1) : -1; }
             }
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO lignes_vente(vente_id,produit,prix,quantite,produit_id) VALUES(?,?,?,?,?)")) {
+                    "INSERT INTO lignes_vente(vente_id,produit,prix,quantite,produit_id,composition) VALUES(?,?,?,?,?,?)")) {
                 for (Ligne l : lignes) {
                     ps.setInt(1, id); ps.setString(2, l.produit);
                     ps.setInt(3, l.prix); ps.setInt(4, l.quantite);
                     if (l.produitId > 0) ps.setInt(5, l.produitId); else ps.setNull(5, Types.INTEGER);
+                    ps.setString(6, l.composition == null ? "" : l.composition);
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -291,19 +428,32 @@ public final class Db {
                 "SELECT * FROM ventes WHERE substr(date_heure,1,10) BETWEEN ? AND ? ORDER BY id DESC")) {
             ps.setString(1, debut.toString()); ps.setString(2, fin.toString());
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    Vente v = new Vente();
-                    v.id = rs.getInt("id"); v.dateHeure = rs.getString("date_heure");
-                    v.vendeur = rs.getString("vendeur"); v.total = rs.getInt("total");
-                    v.recu = rs.getInt("recu"); v.monnaie = rs.getInt("monnaie");
-                    v.annulee = rs.getInt("annulee") == 1;
-                    v.remise = rs.getInt("remise"); v.remiseDetail = rs.getString("remise_detail");
-                    out.add(v);
-                }
+                while (rs.next()) out.add(lireVente(rs));
             }
         }
         for (Vente v : out) v.lignes = lignes(v.id);
         return out;
+    }
+    private Vente lireVente(ResultSet rs) throws Exception {
+        Vente v = new Vente();
+        v.id = rs.getInt("id"); v.dateHeure = rs.getString("date_heure");
+        v.vendeur = rs.getString("vendeur"); v.total = rs.getInt("total");
+        v.recu = rs.getInt("recu"); v.monnaie = rs.getInt("monnaie");
+        v.annulee = rs.getInt("annulee") == 1;
+        v.remise = rs.getInt("remise"); v.remiseDetail = rs.getString("remise_detail");
+        return v;
+    }
+    /** Une vente complete (avec lignes), ou null si introuvable. */
+    public Vente vente(int id) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM ventes WHERE id=?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                Vente v = lireVente(rs);
+                v.lignes = lignes(v.id);
+                return v;
+            }
+        }
     }
     public List<Ligne> lignes(int venteId) throws Exception {
         List<Ligne> out = new ArrayList<>();
@@ -312,7 +462,7 @@ public final class Db {
             ps.setInt(1, venteId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) out.add(new Ligne(rs.getInt("produit_id"), rs.getString("produit"),
-                        rs.getInt("prix"), rs.getInt("quantite")));
+                        rs.getInt("prix"), rs.getInt("quantite"), rs.getString("composition")));
             }
         }
         return out;
@@ -340,7 +490,7 @@ public final class Db {
         setSetting("fond_date", LocalDate.now().toString());
     }
     public static final class Cloture {
-        public int id, tickets, ca, annulations, remises, fond, especesAttendues;
+        public int id, tickets, ca, annulations, remises, fond, especesAttendues, achats;
         public String date, dateHeure, utilisateur;
     }
     public boolean estCloture(LocalDate jour) throws Exception {
@@ -365,6 +515,9 @@ public final class Db {
             ps.setString(1, c.date);
             try (ResultSet rs = ps.executeQuery()) { if (rs.next()) c.annulations = rs.getInt(1); }
         }
+        // Achats du jour : affiches au Z, mais PAS deduits des especes
+        // attendues (paiement fournisseur pas forcement depuis le tiroir).
+        c.achats = (int) Math.round(totalAchats(jour, jour, null));
         c.especesAttendues = c.fond + c.ca;
         return c;
     }
@@ -374,11 +527,12 @@ public final class Db {
         Cloture c = recapJour(jour, fond);
         c.dateHeure = LocalDateTime.now().format(FMT); c.utilisateur = utilisateur;
         try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO clotures(date,date_heure,tickets,ca,annulations,remises,fond,especes_attendues,utilisateur)" +
-                " VALUES(?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+                "INSERT INTO clotures(date,date_heure,tickets,ca,annulations,remises,fond,especes_attendues,utilisateur,achats)" +
+                " VALUES(?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, c.date); ps.setString(2, c.dateHeure); ps.setInt(3, c.tickets);
             ps.setInt(4, c.ca); ps.setInt(5, c.annulations); ps.setInt(6, c.remises);
             ps.setInt(7, c.fond); ps.setInt(8, c.especesAttendues); ps.setString(9, utilisateur);
+            ps.setInt(10, c.achats);
             ps.executeUpdate();
             try (ResultSet rs = ps.getGeneratedKeys()) { if (rs.next()) c.id = rs.getInt(1); }
         }
@@ -394,6 +548,7 @@ public final class Db {
                 c.tickets = rs.getInt("tickets"); c.ca = rs.getInt("ca");
                 c.annulations = rs.getInt("annulations"); c.remises = rs.getInt("remises");
                 c.fond = rs.getInt("fond"); c.especesAttendues = rs.getInt("especes_attendues");
+                c.achats = rs.getInt("achats");
                 c.utilisateur = rs.getString("utilisateur");
                 out.add(c);
             }
@@ -419,10 +574,11 @@ public final class Db {
                 try (ResultSet rs = ps.getGeneratedKeys()) { id = rs.next() ? rs.getInt(1) : -1; }
             }
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO lignes_attente(ticket_id,produit,prix,quantite,produit_id) VALUES(?,?,?,?,?)")) {
+                    "INSERT INTO lignes_attente(ticket_id,produit,prix,quantite,produit_id,composition) VALUES(?,?,?,?,?,?)")) {
                 for (Ligne l : lignes) {
                     ps.setInt(1, id); ps.setString(2, l.produit); ps.setInt(3, l.prix); ps.setInt(4, l.quantite);
                     if (l.produitId > 0) ps.setInt(5, l.produitId); else ps.setNull(5, Types.INTEGER);
+                    ps.setString(6, l.composition == null ? "" : l.composition);
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -449,7 +605,8 @@ public final class Db {
                 ps.setInt(1, t.id);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) t.lignes.add(new Ligne(rs.getInt("produit_id"),
-                            rs.getString("produit"), rs.getInt("prix"), rs.getInt("quantite")));
+                            rs.getString("produit"), rs.getInt("prix"), rs.getInt("quantite"),
+                            rs.getString("composition")));
                 }
             }
         }
@@ -632,32 +789,253 @@ public final class Db {
         }
         return out;
     }
-    /** Achat fournisseur : stock +, cout unitaire = moyenne ponderee. */
-    public void achat(String fournisseur, int ingredientId, double quantite, double coutTotal, String utilisateur) throws Exception {
-        if (quantite <= 0) throw new IllegalArgumentException("Quantité d'achat invalide");
-        Ingredient i = ingredient(ingredientId);
+    // ---------- Achats quotidiens (Stock > Achats du jour) ----------
+    // Un achat = ce que le proprietaire achete chaque jour. Deux modes
+    // explicites : lie a un ingredient (stock + cout moyen pondere) ou
+    // depense seulement (article libre : gaz, emballage, legumes non
+    // suivis...), sans stock fictif. Meme table que les anciens achats
+    // fournisseurs, etendue par migration.
+    public static final String[] CATEGORIES_ACHAT = {
+        "Ingrédients", "Boissons", "Emballage", "Autre"
+    };
+    public static final class Achat {
+        public int id; public Integer ingredientId;
+        public String dateHeure, article, categorie, unite, fournisseur, note, utilisateur;
+        public double quantite, prixUnitaire, coutTotal;
+        public boolean stockLie() { return ingredientId != null && ingredientId > 0; }
+        public LocalDate date() { return LocalDate.parse(dateHeure.substring(0, 10)); }
+    }
+    private Achat lireAchat(ResultSet rs) throws Exception {
+        Achat a = new Achat();
+        a.id = rs.getInt("id"); a.dateHeure = rs.getString("date_heure");
+        int ing = rs.getInt("ingredient_id");
+        a.ingredientId = rs.wasNull() || ing <= 0 ? null : ing;
+        a.article = rs.getString("article"); a.categorie = rs.getString("categorie");
+        a.unite = rs.getString("unite"); a.fournisseur = rs.getString("fournisseur");
+        a.note = rs.getString("note"); a.utilisateur = rs.getString("utilisateur");
+        a.quantite = rs.getDouble("quantite"); a.prixUnitaire = rs.getDouble("prix_unitaire");
+        a.coutTotal = rs.getDouble("cout_total");
+        return a;
+    }
+    public Achat achatParId(int id) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM achats WHERE id=?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? lireAchat(rs) : null; }
+        }
+    }
+    /** Achats entre deux dates incluses, recherche libre optionnelle
+     *  (article / fournisseur / categorie / note). Plus recents d'abord. */
+    public List<Achat> achats(LocalDate debut, LocalDate fin, String recherche) throws Exception {
+        List<Achat> out = new ArrayList<>();
+        String sql = "SELECT * FROM achats WHERE substr(date_heure,1,10) BETWEEN ? AND ?";
+        boolean cherche = recherche != null && !recherche.trim().isEmpty();
+        if (cherche) sql += " AND (article LIKE ? OR fournisseur LIKE ? OR categorie LIKE ? OR note LIKE ?)";
+        sql += " ORDER BY date_heure DESC, id DESC";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, debut.toString()); ps.setString(2, fin.toString());
+            if (cherche) {
+                String like = "%" + recherche.trim() + "%";
+                for (int i = 3; i <= 6; i++) ps.setString(i, like);
+            }
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) out.add(lireAchat(rs)); }
+        }
+        return out;
+    }
+    public double totalAchats(LocalDate debut, LocalDate fin, String recherche) throws Exception {
+        double total = 0;
+        for (Achat a : achats(debut, fin, recherche)) total += a.coutTotal;
+        return total;
+    }
+    /** Bilan simple demande par le proprietaire : ventes (CA net, remises
+     *  deja deduites, annulations exclues) - achats (depenses) =
+     *  difference. Ce n'est PAS un benefice net : loyer, salaires et
+     *  autres depenses n'y sont que si saisies en achats « Autre ». */
+    public static final class Bilan {
+        public long ventes; public double achats;
+        public double difference() { return ventes - achats; }
+    }
+    public Bilan bilan(LocalDate debut, LocalDate fin) throws Exception {
+        Bilan b = new Bilan();
+        b.ventes = caPeriode(debut, fin);
+        b.achats = totalAchats(debut, fin, null);
+        return b;
+    }
+
+
+    private void verifierAchat(LocalDate date, String article, double quantite,
+                                double prixUnitaire) throws Exception {
+        if (date == null) throw new IllegalArgumentException("Date d'achat requise.");
+        if (date.isAfter(LocalDate.now()))
+            throw new IllegalArgumentException("La date d'achat ne peut pas être dans le futur.");
+        if (article == null || article.trim().isEmpty())
+            throw new IllegalArgumentException("Nom de l'article requis.");
+        if (!(quantite > 0) || Double.isNaN(quantite) || Double.isInfinite(quantite))
+            throw new IllegalArgumentException("La quantité doit être supérieure à 0.");
+        if (!(prixUnitaire > 0) || Double.isNaN(prixUnitaire) || Double.isInfinite(prixUnitaire))
+            throw new IllegalArgumentException("Le prix unitaire doit être supérieur à 0 DA.");
+        if (estCloture(date))
+            throw new IllegalStateException("Journée du " + date + " déjà clôturée (Z) : "
+                    + "impossible d'ajouter ou modifier un achat ce jour-là.");
+    }
+    /** Applique l'effet stock d'un achat lie (quantite +, cout moyen
+     *  pondere). A appeler dans une transaction. */
+    private void appliquerAchatStock(Achat a, String utilisateur) throws Exception {
+        if (!a.stockLie()) return;
+        Ingredient i = ingredient(a.ingredientId);
         if (i == null) throw new IllegalArgumentException("Ingrédient introuvable");
+        double nouvelleQte = i.quantite + a.quantite;
         double nouveauCout = (i.quantite > 0 && i.coutUnitaire > 0)
-                ? (i.quantite * i.coutUnitaire + coutTotal) / (i.quantite + quantite)
-                : coutTotal / quantite;
+                ? (i.quantite * i.coutUnitaire + a.coutTotal) / nouvelleQte
+                : a.coutTotal / a.quantite;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE ingredients SET quantite=?, cout_unitaire=? WHERE id=?")) {
+            ps.setDouble(1, nouvelleQte); ps.setDouble(2, nouveauCout);
+            ps.setInt(3, i.id); ps.executeUpdate();
+        }
+        insererMouvement(i.id, "entree", a.quantite,
+                "Achat — " + a.article
+                + (a.fournisseur == null || a.fournisseur.isEmpty() ? "" : " (" + a.fournisseur + ")"),
+                utilisateur);
+    }
+    /** Inverse exact de appliquerAchatStock. Refuse proprement si le
+     *  stock achete a deja ete consomme (jamais de negatif silencieux,
+     *  jamais de valeur de stock negative). Dans une transaction. */
+    private void inverserAchatStock(Achat a, String utilisateur) throws Exception {
+        if (!a.stockLie()) return;
+        Ingredient i = ingredient(a.ingredientId);
+        if (i == null) throw new IllegalArgumentException("Ingrédient introuvable");
+        double nouvelleQte = i.quantite - a.quantite;
+        double nouvelleValeur = i.quantite * i.coutUnitaire - a.coutTotal;
+        if (nouvelleQte < -0.000001 || nouvelleValeur < -0.01)
+            throw new IllegalStateException("Impossible de retirer cet achat : le stock de « "
+                    + i.nom + " » a déjà été consommé (reste " + i.quantite + " " + i.unite
+                    + ", achat de " + a.quantite + " " + a.unite + "). "
+                    + "Corrigez d'abord le stock par un ajustement si besoin.");
+        if (nouvelleQte < 0) nouvelleQte = 0;
+        double nouveauCout = nouvelleQte > 0.000001
+                ? Math.max(0, nouvelleValeur) / nouvelleQte : 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE ingredients SET quantite=?, cout_unitaire=? WHERE id=?")) {
+            ps.setDouble(1, nouvelleQte); ps.setDouble(2, nouveauCout);
+            ps.setInt(3, i.id); ps.executeUpdate();
+        }
+        insererMouvement(i.id, "sortie", a.quantite,
+                "Annulation achat — " + a.article, utilisateur);
+    }
+    private Achat preparerAchat(LocalDate date, String article, String categorie,
+                                double quantite, String unite, double prixUnitaire,
+                                String fournisseur, String note, Integer ingredientId,
+                                String utilisateur) throws Exception {
+        Achat a = new Achat();
+        a.article = article == null ? "" : article.trim();
+        a.categorie = categorie == null || categorie.trim().isEmpty()
+                ? "Autre" : categorie.trim();
+        a.unite = unite == null || unite.trim().isEmpty() ? "pièce" : unite.trim();
+        a.quantite = quantite; a.prixUnitaire = prixUnitaire;
+        a.coutTotal = quantite * prixUnitaire;
+        a.fournisseur = fournisseur == null ? "" : fournisseur.trim();
+        a.note = note == null ? "" : note.trim();
+        a.ingredientId = ingredientId != null && ingredientId > 0 ? ingredientId : null;
+        a.utilisateur = utilisateur;
+        if (a.stockLie()) {
+            Ingredient i = ingredient(a.ingredientId);
+            if (i == null) throw new IllegalArgumentException("Ingrédient introuvable");
+            // Lie au stock : article et unite sont ceux de l'ingredient,
+            // sinon quantite/cout moyen n'auraient aucun sens.
+            a.article = i.nom; a.unite = i.unite;
+        }
+        verifierAchat(date, a.article, a.quantite, a.prixUnitaire);
+        return a;
+    }
+    /** Ajoute un achat quotidien. ingredientId null = depense seulement. */
+    public int ajouterAchat(LocalDate date, String article, String categorie,
+                            double quantite, String unite, double prixUnitaire,
+                            String fournisseur, String note, Integer ingredientId,
+                            String utilisateur) throws Exception {
+        Achat a = preparerAchat(date, article, categorie, quantite, unite,
+                prixUnitaire, fournisseur, note, ingredientId, utilisateur);
+        a.dateHeure = LocalDateTime.of(date, java.time.LocalTime.now()).format(FMT);
         boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
         try {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO achats(date_heure,fournisseur,ingredient_id,quantite,cout_total) VALUES(?,?,?,?,?)")) {
-                ps.setString(1, LocalDateTime.now().format(FMT)); ps.setString(2, fournisseur);
-                ps.setInt(3, ingredientId); ps.setDouble(4, quantite); ps.setDouble(5, coutTotal);
+                    "INSERT INTO achats(date_heure,fournisseur,ingredient_id,quantite,cout_total," +
+                    "article,categorie,unite,prix_unitaire,note,utilisateur) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, a.dateHeure); ps.setString(2, a.fournisseur);
+                if (a.stockLie()) ps.setInt(3, a.ingredientId); else ps.setNull(3, Types.INTEGER);
+                ps.setDouble(4, a.quantite); ps.setDouble(5, a.coutTotal);
+                ps.setString(6, a.article); ps.setString(7, a.categorie);
+                ps.setString(8, a.unite); ps.setDouble(9, a.prixUnitaire);
+                ps.setString(10, a.note); ps.setString(11, a.utilisateur);
                 ps.executeUpdate();
+                try (ResultSet rs = ps.getGeneratedKeys()) { a.id = rs.next() ? rs.getInt(1) : -1; }
             }
+            appliquerAchatStock(a, utilisateur);
+            conn.commit(); return a.id;
+        } catch (Exception e) { conn.rollback(); throw e; }
+        finally { conn.setAutoCommit(old); }
+    }
+    /** Modifie un achat : inverse l'ancien effet stock, applique le
+     *  nouveau, atomiquement. Journee cloturee (ancienne ou nouvelle
+     *  date) = refuse, comme les ventes. */
+    public void modifierAchat(int id, LocalDate date, String article, String categorie,
+                              double quantite, String unite, double prixUnitaire,
+                              String fournisseur, String note, Integer ingredientId,
+                              String utilisateur) throws Exception {
+        Achat ancien = achatParId(id);
+        if (ancien == null) throw new IllegalArgumentException("Achat introuvable.");
+        if (estCloture(ancien.date()))
+            throw new IllegalStateException("Journée du " + ancien.date()
+                    + " déjà clôturée (Z) : achat non modifiable.");
+        Achat a = preparerAchat(date, article, categorie, quantite, unite,
+                prixUnitaire, fournisseur, note, ingredientId, utilisateur);
+        a.id = id;
+        // Garde l'heure d'origine (la date peut changer).
+        a.dateHeure = date + ancien.dateHeure.substring(10);
+        boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
+        try {
+            inverserAchatStock(ancien, utilisateur);
             try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE ingredients SET quantite=?, cout_unitaire=? WHERE id=?")) {
-                ps.setDouble(1, i.quantite + quantite); ps.setDouble(2, nouveauCout);
-                ps.setInt(3, ingredientId); ps.executeUpdate();
+                    "UPDATE achats SET date_heure=?,fournisseur=?,ingredient_id=?,quantite=?," +
+                    "cout_total=?,article=?,categorie=?,unite=?,prix_unitaire=?,note=?,utilisateur=? " +
+                    "WHERE id=?")) {
+                ps.setString(1, a.dateHeure); ps.setString(2, a.fournisseur);
+                if (a.stockLie()) ps.setInt(3, a.ingredientId); else ps.setNull(3, Types.INTEGER);
+                ps.setDouble(4, a.quantite); ps.setDouble(5, a.coutTotal);
+                ps.setString(6, a.article); ps.setString(7, a.categorie);
+                ps.setString(8, a.unite); ps.setDouble(9, a.prixUnitaire);
+                ps.setString(10, a.note); ps.setString(11, a.utilisateur);
+                ps.setInt(12, id); ps.executeUpdate();
             }
-            insererMouvement(ingredientId, "entree", quantite,
-                    "Achat" + (fournisseur == null || fournisseur.isEmpty() ? "" : " — " + fournisseur), utilisateur);
+            appliquerAchatStock(a, utilisateur);
             conn.commit();
         } catch (Exception e) { conn.rollback(); throw e; }
         finally { conn.setAutoCommit(old); }
+    }
+    /** Supprime un achat et inverse son effet stock (refus explique si
+     *  deja consomme). Journee cloturee = refuse. */
+    public void supprimerAchat(int id, String utilisateur) throws Exception {
+        Achat ancien = achatParId(id);
+        if (ancien == null) throw new IllegalArgumentException("Achat introuvable.");
+        if (estCloture(ancien.date()))
+            throw new IllegalStateException("Journée du " + ancien.date()
+                    + " déjà clôturée (Z) : achat non supprimable.");
+        boolean old = conn.getAutoCommit(); conn.setAutoCommit(false);
+        try {
+            inverserAchatStock(ancien, utilisateur);
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM achats WHERE id=?")) {
+                ps.setInt(1, id); ps.executeUpdate();
+            }
+            conn.commit();
+        } catch (Exception e) { conn.rollback(); throw e; }
+        finally { conn.setAutoCommit(old); }
+    }
+    /** Ancien achat fournisseur (compatibilite) : achat du jour lie au
+     *  stock, cout total donne. */
+    public void achat(String fournisseur, int ingredientId, double quantite, double coutTotal, String utilisateur) throws Exception {
+        if (quantite <= 0) throw new IllegalArgumentException("Quantité d'achat invalide");
+        ajouterAchat(LocalDate.now(), "", "Ingrédients", quantite, "",
+                coutTotal / quantite, fournisseur, "", ingredientId, utilisateur);
     }
     public List<Ingredient> alertesStock() throws Exception {
         List<Ingredient> out = new ArrayList<>();
@@ -726,6 +1104,10 @@ public final class Db {
         public List<Agregat> parCategorie = new ArrayList<>();
         public List<Agregat> parVendeur = new ArrayList<>();
         public double coutEstime, caCouvert; // marge estimee sur la partie couverte par les recettes
+        // Achats (depenses) de la periode : ligne SEPAREE, jamais deduite
+        // une deuxieme fois de la marge (le cout ingredient y est deja
+        // estime via les recettes quand elles existent).
+        public double achatsDepenses; public int achatsNombre;
         public double margeEstimee() { return caCouvert - coutEstime; }
         public double couverturePct() { return ca == 0 ? 0 : 100.0 * caCouvert / ca; }
         public double ticketMoyen() { return tickets == 0 ? 0 : (double) ca / tickets; }
@@ -746,6 +1128,14 @@ public final class Db {
                 " AND substr(date_heure,1,10) BETWEEN ? AND ?")) {
             ps.setString(1, d); ps.setString(2, f);
             try (ResultSet rs = ps.executeQuery()) { if (rs.next()) r.remises = rs.getLong(1); }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(SUM(cout_total),0), COUNT(*) FROM achats" +
+                " WHERE substr(date_heure,1,10) BETWEEN ? AND ?")) {
+            ps.setString(1, d); ps.setString(2, f);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) { r.achatsDepenses = rs.getDouble(1); r.achatsNombre = rs.getInt(2); }
+            }
         }
         r.meilleuresVentes = agregats(
             "SELECT l.produit, SUM(l.quantite), SUM(l.prix*l.quantite) FROM lignes_vente l" +
@@ -826,75 +1216,321 @@ public final class Db {
     }
 
     // ---------- Sauvegarde / restauration ----------
+    // Principe (demande kindmops : « المهم التطبيق يدير سوفقارد باش ما
+    // يروحوش صوالحه ») : la sauvegarde automatique marche TOUJOURS, sans
+    // aucune configuration. Archive ZIP complete (base SQLite coherente
+    // via VACUUM INTO + photos produits jointes par l'admin), ecrite en
+    // temporaire puis renommee (atomique : jamais d'archive a moitie
+    // ecrite sous son nom final), 7 copies conservees.
+    //  1) Locale, toujours : <donnees>/sauvegardes (survit a la
+    //     desinstallation / mise a jour, comme les donnees).
+    //  2) Externe, en plus, si un dossier 2e disque / USB est configure :
+    //     copie de la meme archive, 7 copies. USB absente = avertissement
+    //     clair dans Reglages, jamais bloquant, la locale est faite.
     public File fichierDb() { return new File(dataDir, "caisse.db"); }
-    /** Copie coherente via VACUUM INTO, rotation : 7 copies conservees. Retourne le fichier cree. */
-    public File sauvegarderVers(File dossier) throws Exception {
-        if (dossier == null) throw new IllegalArgumentException("Aucun dossier de sauvegarde configuré");
-        if (!dossier.exists()) dossier.mkdirs();
-        if (!dossier.isDirectory()) throw new IllegalArgumentException("Dossier de sauvegarde introuvable : " + dossier);
-        String nom = "caisse-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".db";
-        File cible = new File(dossier, nom);
-        int suffixe = 1;
-        while (cible.exists()) cible = new File(dossier, nom.replace(".db", "-" + (suffixe++) + ".db"));
-        try (Statement st = conn.createStatement()) {
-            st.execute("VACUUM INTO '" + cible.getAbsolutePath().replace("'", "''") + "'");
+    public File dossierSauvegardesLocales() { return new File(dataDir, "sauvegardes"); }
+    public File dossierImages() { return new File(dataDir, "images"); }
+
+    public static final class ResultatSauvegarde {
+        public File locale;      // archive locale, toujours creee
+        public File externe;     // copie externe, ou null
+        public String avertissement; // ex. USB absente, ou null
+    }
+
+    private static void deplacerAtomique(File tmp, File cible) throws Exception {
+        try {
+            Files.move(tmp.toPath(), cible.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp.toPath(), cible.toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
-        // Rotation : garder les 7 plus recentes
-        File[] copies = dossier.listFiles((dir, n) -> n.startsWith("caisse-") && n.endsWith(".db"));
+    }
+    private static void supprimerRecursif(File f) {
+        if (f == null || !f.exists()) return;
+        File[] enfants = f.listFiles();
+        if (enfants != null) for (File e : enfants) supprimerRecursif(e);
+        f.delete();
+    }
+    private void rotationSauvegardes(File dossier) {
+        File[] copies = dossier.listFiles((dir, n) ->
+                n.startsWith("caisse-") && n.endsWith(".zip"));
         if (copies != null && copies.length > 7) {
             Arrays.sort(copies, Comparator.comparing(File::getName));
             for (int i = 0; i < copies.length - 7; i++) copies[i].delete();
         }
-        setSetting("derniere_sauvegarde", LocalDateTime.now().format(FMT));
-        setSetting("sauvegarde_statut", "OK — " + cible.getName());
+    }
+
+    /** Cree une archive complete dans le dossier (cree si besoin). */
+    private File creerArchive(File dossier, String prefixe) throws Exception {
+        if (dossier == null) throw new IllegalArgumentException("Aucun dossier de sauvegarde");
+        if (!dossier.exists()) dossier.mkdirs();
+        if (!dossier.isDirectory())
+            throw new IllegalArgumentException("Dossier de sauvegarde introuvable : " + dossier);
+        String base = prefixe + LocalDateTime.now().format(
+                DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
+        File cible = new File(dossier, base + ".zip");
+        int suffixe = 1;
+        while (cible.exists())
+            cible = new File(dossier, base + "-" + (suffixe++) + ".zip");
+        File tmpDb = new File(dossier, ".tmp-db-" + UUID.randomUUID() + ".db");
+        File tmpZip = new File(dossier, ".tmp-" + UUID.randomUUID() + ".zip");
+        try {
+            // Copie coherente de la base (WAL inclus), jamais un simple
+            // copier-coller du fichier pendant qu'il vit.
+            try (Statement st = conn.createStatement()) {
+                st.execute("VACUUM INTO '" +
+                        tmpDb.getAbsolutePath().replace("'", "''") + "'");
+            }
+            try (FileOutputStream fos = new FileOutputStream(tmpZip);
+                 ZipOutputStream zip = new ZipOutputStream(
+                         new BufferedOutputStream(fos))) {
+                zip.putNextEntry(new ZipEntry("caisse.db"));
+                Files.copy(tmpDb.toPath(), zip);
+                zip.closeEntry();
+                // Photos jointes par l'admin (Choisir photo) : sans elles,
+                // une restauration perdrait les images des packs/produits.
+                File[] photos = dossierImages().listFiles(File::isFile);
+                if (photos != null) {
+                    Arrays.sort(photos, Comparator.comparing(File::getName));
+                    for (File photo : photos) {
+                        zip.putNextEntry(new ZipEntry("images/" + photo.getName()));
+                        Files.copy(photo.toPath(), zip);
+                        zip.closeEntry();
+                    }
+                }
+                zip.putNextEntry(new ZipEntry("manifest.txt"));
+                zip.write(("Caisse Shawarma +213 — sauvegarde complete\n"
+                        + "Date : " + LocalDateTime.now().format(FMT) + "\n"
+                        + "Contenu : caisse.db (produits, packs, prix, journal, "
+                        + "stock, achats quotidiens, reglages, PIN haches) + images/ (photos jointes)\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                zip.finish();
+                fos.getChannel().force(true); // sur le disque avant renommage
+            }
+            deplacerAtomique(tmpZip, cible);
+        } finally {
+            tmpDb.delete();
+            tmpZip.delete();
+        }
         return cible;
     }
-    /** Sauvegarde automatique silencieuse : ne leve jamais d'exception (ne bloque pas la caisse). */
+
+    /** Sauvegarde complete vers un dossier donne (archive ZIP, rotation 7). */
+    public File sauvegarderVers(File dossier) throws Exception {
+        File f = creerArchive(dossier, "caisse-");
+        rotationSauvegardes(dossier);
+        setSetting("derniere_sauvegarde", LocalDateTime.now().format(FMT));
+        setSetting("sauvegarde_statut", "OK — " + f.getName());
+        return f;
+    }
+
+    /** Copie l'archive vers le dossier externe. Le dossier doit exister :
+     *  s'il est absent (USB debranchee), on n'invente pas un chemin, on
+     *  signale. Ecriture temporaire + renommage, rotation 7. */
+    private File copierVersExterne(File archive, File dossier) throws Exception {
+        if (!dossier.isDirectory())
+            throw new IllegalArgumentException("dossier externe introuvable : " + dossier);
+        File cible = new File(dossier, archive.getName());
+        File tmp = new File(dossier, ".tmp-copie-" + UUID.randomUUID() + ".zip");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                Files.copy(archive.toPath(), fos);
+                fos.getChannel().force(true);
+            }
+            deplacerAtomique(tmp, cible);
+        } finally { tmp.delete(); }
+        rotationSauvegardes(dossier);
+        return cible;
+    }
+
+    /** Sauvegarde manuelle ou automatique : locale TOUJOURS, externe en
+     *  plus si configuree. L'externe en echec ne fait pas echouer le tout. */
+    public ResultatSauvegarde sauvegarderMaintenant() throws Exception {
+        ResultatSauvegarde r = new ResultatSauvegarde();
+        r.locale = creerArchive(dossierSauvegardesLocales(), "caisse-");
+        rotationSauvegardes(dossierSauvegardesLocales());
+        String maintenant = LocalDateTime.now().format(FMT);
+        setSetting("derniere_sauvegarde", maintenant);
+        setSetting("derniere_sauvegarde_locale", maintenant);
+        setSetting("sauvegarde_statut", "OK — locale : " + r.locale.getName());
+        String externe = getSetting("dossier_sauvegarde", "");
+        if (externe != null && !externe.trim().isEmpty()) {
+            File dossierExt = new File(externe.trim());
+            try {
+                if (dossierExt.getCanonicalFile().equals(
+                        dossierSauvegardesLocales().getCanonicalFile())) {
+                    r.externe = r.locale;
+                    setSetting("derniere_sauvegarde_externe", maintenant);
+                    setSetting("sauvegarde_externe_statut",
+                            "OK — même dossier que la sauvegarde locale");
+                } else {
+                    r.externe = copierVersExterne(r.locale, dossierExt);
+                    setSetting("derniere_sauvegarde_externe", maintenant);
+                    setSetting("sauvegarde_externe_statut",
+                            "OK — " + r.externe.getName());
+                }
+            } catch (Exception e) {
+                r.avertissement = "Sauvegarde locale OK, mais copie externe "
+                        + "impossible (" + e.getMessage() + "). Branchez le "
+                        + "disque/la cle USB : la caisse continue de fonctionner.";
+                try { setSetting("sauvegarde_externe_statut",
+                        "ÉCHEC — " + e.getMessage()); } catch (Exception ignored) { }
+            }
+        } else {
+            try { setSetting("sauvegarde_externe_statut",
+                    "Non configurée (optionnel) — la sauvegarde locale est active"); }
+            catch (Exception ignored) { }
+        }
+        return r;
+    }
+
+    /** Sauvegarde automatique silencieuse, toujours active, sans aucune
+     *  configuration : 1x/jour au demarrage + a chaque fermeture.
+     *  Ne leve jamais d'exception (ne bloque ni vente ni fermeture). */
     public String sauvegardeAuto(boolean fermeture) {
         try {
-            if ("0".equals(getSetting("sauvegarde_auto", "1"))) return null; // activee par defaut si dossier configure
-            String dossier = getSetting("dossier_sauvegarde", "");
-            if (dossier == null || dossier.isEmpty()) return null;
-            if (!fermeture) { // quotidienne : une seule par jour au demarrage
-                String derniere = getSetting("derniere_sauvegarde", "");
-                if (derniere != null && derniere.startsWith(LocalDate.now().toString())) return null;
+            setSetting("sauvegarde_auto", "1"); // toujours active
+            if (!fermeture) {
+                String derniere = getSetting("derniere_sauvegarde_locale", "");
+                File[] locales = dossierSauvegardesLocales().listFiles((dir, n) ->
+                        n.startsWith("caisse-") && n.endsWith(".zip"));
+                boolean dejaAujourdhui = derniere != null
+                        && derniere.startsWith(LocalDate.now().toString())
+                        && locales != null && locales.length > 0;
+                if (dejaAujourdhui) {
+                    // Locale du jour deja faite ; signaler quand meme une
+                    // USB configuree mais absente, sans rien bloquer.
+                    String externe = getSetting("dossier_sauvegarde", "");
+                    if (externe != null && !externe.trim().isEmpty()
+                            && !new File(externe.trim()).isDirectory())
+                        setSetting("sauvegarde_externe_statut",
+                                "ÉCHEC — dossier externe introuvable : "
+                                + externe.trim() + " (branchez le disque/la cle USB)");
+                    return null;
+                }
             }
-            File f = sauvegarderVers(new File(dossier));
-            return f.getAbsolutePath();
+            ResultatSauvegarde r = sauvegarderMaintenant();
+            return r.locale.getAbsolutePath();
         } catch (Exception e) {
-            try { setSetting("sauvegarde_statut", "ÉCHEC — " + e.getMessage()); } catch (Exception ignored) { }
+            try { setSetting("sauvegarde_statut", "ÉCHEC — " + e.getMessage()); }
+            catch (Exception ignored) { }
             return null;
         }
     }
-    /** Restaure une sauvegarde : copie de securite de la base actuelle, puis remplacement + reouverture. */
+
+    private void validerBaseSauvegarde(File dbFile) throws Exception {
+        try (Connection test = DriverManager.getConnection(
+                     "jdbc:sqlite:" + dbFile.getAbsolutePath());
+             Statement st = test.createStatement()) {
+            try (ResultSet rs = st.executeQuery("PRAGMA integrity_check")) {
+                if (!rs.next() || !"ok".equalsIgnoreCase(rs.getString(1)))
+                    throw new IllegalArgumentException(
+                            "Ce fichier n'est pas une sauvegarde valide de la caisse.");
+            }
+            for (String table : new String[]{"produits", "ventes", "reglages", "utilisateurs"}) {
+                try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + table)) {
+                    rs.next();
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                    "Ce fichier n'est pas une sauvegarde valide de la caisse.");
+        }
+    }
+
+    /** Restaure une sauvegarde complete (.zip : base + photos) ou une
+     *  ancienne sauvegarde .db seule (photos actuelles conservees).
+     *  Copie de securite complete de l'etat actuel avant remplacement,
+     *  validation avant de toucher a quoi que ce soit. */
     public File restaurer(File sauvegarde) throws Exception {
         if (sauvegarde == null || !sauvegarde.isFile())
             throw new IllegalArgumentException("Fichier de sauvegarde introuvable");
-        // Verifier que c'est bien une base caisse
-        try (Connection test = DriverManager.getConnection("jdbc:sqlite:" + sauvegarde.getAbsolutePath());
-             Statement st = test.createStatement();
-             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM produits")) {
-            rs.next();
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Ce fichier n'est pas une sauvegarde valide de la caisse.");
+        File staging = new File(dataDir, ".restauration-" + UUID.randomUUID());
+        File stagingDb = new File(staging, "caisse.db");
+        File stagingImages = new File(staging, "images");
+        boolean archiveComplete = sauvegarde.getName().toLowerCase(Locale.ROOT)
+                .endsWith(".zip");
+        try {
+            stagingImages.mkdirs();
+            if (archiveComplete) {
+                boolean dbTrouvee = false;
+                try (ZipInputStream zip = new ZipInputStream(
+                        new BufferedInputStream(new FileInputStream(sauvegarde)))) {
+                    ZipEntry entree;
+                    while ((entree = zip.getNextEntry()) != null) {
+                        String nom = entree.getName().replace('\\', '/');
+                        if (entree.isDirectory()) continue;
+                        File cible;
+                        if ("caisse.db".equals(nom)) { cible = stagingDb; dbTrouvee = true; }
+                        else if (nom.startsWith("images/")
+                                && nom.length() > "images/".length()
+                                && !nom.substring(7).contains("/")) {
+                            cible = new File(stagingImages, nom.substring(7));
+                        } else if ("manifest.txt".equals(nom)) {
+                            continue;
+                        } else {
+                            throw new IllegalArgumentException(
+                                    "Ce fichier n'est pas une sauvegarde valide de la caisse.");
+                        }
+                        // Anti zip-slip : la cible reste dans le staging.
+                        if (!cible.getCanonicalPath().startsWith(
+                                staging.getCanonicalPath() + File.separator))
+                            throw new IllegalArgumentException(
+                                    "Ce fichier n'est pas une sauvegarde valide de la caisse.");
+                        try (FileOutputStream fos = new FileOutputStream(cible)) {
+                            byte[] buf = new byte[8192]; int n;
+                            while ((n = zip.read(buf)) > 0) fos.write(buf, 0, n);
+                            fos.getChannel().force(true);
+                        }
+                    }
+                }
+                if (!dbTrouvee)
+                    throw new IllegalArgumentException(
+                            "Ce fichier n'est pas une sauvegarde valide de la caisse.");
+            } else {
+                Files.copy(sauvegarde.toPath(), stagingDb.toPath());
+            }
+            validerBaseSauvegarde(stagingDb);
+            // Copie de securite complete (base + photos) de l'etat actuel.
+            File securite = creerArchive(dossierSauvegardesLocales(),
+                    "avant-restauration-");
+            conn.close();
+            try {
+                new File(dataDir, "caisse.db-wal").delete();
+                new File(dataDir, "caisse.db-shm").delete();
+                File tmpDb = new File(dataDir, ".tmp-restauration-" + UUID.randomUUID() + ".db");
+                Files.copy(stagingDb.toPath(), tmpDb.toPath());
+                deplacerAtomique(tmpDb, fichierDb());
+                if (archiveComplete) {
+                    File anciennes = new File(dataDir,
+                            ".images-avant-" + UUID.randomUUID());
+                    boolean avaitImages = dossierImages().isDirectory();
+                    if (avaitImages)
+                        Files.move(dossierImages().toPath(), anciennes.toPath());
+                    try {
+                        Files.move(stagingImages.toPath(), dossierImages().toPath());
+                    } catch (Exception e) {
+                        if (avaitImages && anciennes.exists())
+                            Files.move(anciennes.toPath(), dossierImages().toPath());
+                        throw e;
+                    }
+                    supprimerRecursif(anciennes);
+                }
+            } finally {
+                conn = DriverManager.getConnection(
+                        "jdbc:sqlite:" + fichierDb().getAbsolutePath());
+                initSchema(); // migrations si ancienne sauvegarde
+            }
+            setSetting("sauvegarde_statut", "Restauration depuis " + sauvegarde.getName()
+                    + " le " + LocalDateTime.now().format(FMT)
+                    + " (sécurité : " + securite.getName() + ")");
+            return securite;
+        } finally {
+            supprimerRecursif(staging);
         }
-        File securite = new File(dataDir, "avant-restauration-" +
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".db");
-        try (Statement st = conn.createStatement()) {
-            st.execute("VACUUM INTO '" + securite.getAbsolutePath().replace("'", "''") + "'");
-        }
-        conn.close();
-        new File(dataDir, "caisse.db-wal").delete();
-        new File(dataDir, "caisse.db-shm").delete();
-        Files.copy(sauvegarde.toPath(), fichierDb().toPath(), StandardCopyOption.REPLACE_EXISTING);
-        conn = DriverManager.getConnection("jdbc:sqlite:" + fichierDb().getAbsolutePath());
-        try (Statement st = conn.createStatement()) {
-            st.execute("PRAGMA journal_mode=WAL");
-            st.execute("PRAGMA foreign_keys=ON");
-        }
-        setSetting("sauvegarde_statut", "Restauration depuis " + sauvegarde.getName() +
-                " le " + LocalDateTime.now().format(FMT));
-        return securite;
     }
 
     public void close() { try { conn.close(); } catch (Exception ignored) { } }

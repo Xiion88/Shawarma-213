@@ -23,6 +23,8 @@ OutputBaseFilename=Caisse-Shawarma-213-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=caisse.ico
+UninstallDisplayIcon={app}\caisse.ico
 ; Windows 7 minimum
 MinVersion=6.1
 ArchitecturesAllowed=x86 x64
@@ -42,10 +44,11 @@ Source: "runtime64\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesub
 ; Runtime 32 bits uniquement sur Windows 32 bits
 Source: "runtime32\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: not Is64BitInstallMode
 Source: "lancer-caisse.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "caisse.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\lancer-caisse.bat"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\lancer-caisse.bat"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\{#AppName}"; Filename: "{app}\lancer-caisse.bat"; WorkingDir: "{app}"; IconFilename: "{app}\caisse.ico"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\lancer-caisse.bat"; WorkingDir: "{app}"; IconFilename: "{app}\caisse.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\lancer-caisse.bat"; Description: "Lancer {#AppName}"; Flags: nowait postinstall skipifsilent

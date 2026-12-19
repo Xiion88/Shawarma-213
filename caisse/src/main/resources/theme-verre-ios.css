@@ -1,0 +1,227 @@
+/* ============================================================
+   Caisse Shawarma +213 — Verre iOS (liquide)
+   Fond "eau" + verre depoli facon iOS Liquid Glass, simule en
+   JavaFX CSS (pas de backdrop-filter/blur dans JavaFX) :
+   degrades radiaux superposes (lumiere dans l'eau, halo orange
+   de l'identite du magasin), panneaux translucides a bordure
+   claire et grand rayon, reflet superieur statique.
+   Leger : aucun effet anime, une seule ombre douce (ticket).
+   Windows 7/10, i3, 4 Go RAM.
+   ============================================================ */
+/* Police par defaut facon iPhone : Inter embarquee (OFL, proche de SF Pro,
+   chargee par Main.loadFonts) partout ; replis systeme si elle manque. */
+.root { -fx-font-family: "Inter", "Segoe UI", "Helvetica Neue", "Roboto", "DejaVu Sans", sans-serif;
+        -fx-font-size: 15px;
+        -fx-background-color:
+            radial-gradient(center 18% 12%, radius 55%, rgba(64,224,196,0.68) 0%, rgba(64,224,196,0.0) 62%),
+            radial-gradient(center 88% 8%, radius 48%, rgba(255,138,42,0.55) 0%, rgba(255,138,42,0.0) 60%),
+            radial-gradient(center 78% 92%, radius 60%, rgba(20,160,200,0.58) 0%, rgba(20,140,180,0.0) 65%),
+            radial-gradient(center 30% 85%, radius 50%, rgba(16,200,140,0.48) 0%, rgba(16,185,129,0.0) 62%),
+            linear-gradient(to bottom right, #0a5a50, #06404a 55%, #042a38);
+        -fx-text-fill: #ffffff; }
+.label { -fx-text-fill: #ffffff; }
+.button { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.24), rgba(255,255,255,0.10));
+          -fx-text-fill: #ffffff; -fx-background-radius: 12;
+          -fx-border-color: rgba(255,255,255,0.40); -fx-border-radius: 12; -fx-border-width: 2; }
+.button:hover { -fx-background-color: rgba(255,255,255,0.30); }
+
+/* ---- Barre du haut : verre depoli ---- */
+.topbar { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.16), rgba(255,255,255,0.05));
+           -fx-padding: 8 14 8 14;
+           -fx-border-color: rgba(255,255,255,0.35); -fx-border-width: 0 0 1 0; }
+.topbar .title { -fx-text-fill: #ffffff; -fx-font-size: 22px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.topbar .subtitle { -fx-text-fill: #ffb066; -fx-font-size: 13px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.topbar .clock { -fx-text-fill: #c8f2e4; -fx-font-size: 14px; }
+.topbar .user { -fx-text-fill: #ffffff; -fx-font-size: 15px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+
+/* ---- Barre laterale : verre depoli ---- */
+.sidebar { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.13), rgba(255,255,255,0.04));
+           -fx-padding: 10 8 10 8; -fx-spacing: 8;
+           -fx-border-color: rgba(255,255,255,0.28); -fx-border-width: 0 1 0 0; }
+.side-btn { -fx-background-color: transparent; -fx-text-fill: #ffffff; -fx-font-size: 15px;
+            -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-padding: 8 4 8 4; -fx-background-radius: 18; -fx-cursor: hand;
+            -fx-border-color: rgba(255,255,255,0.28); -fx-border-radius: 18; -fx-border-width: 2; }
+.side-btn:hover { -fx-background-color: rgba(255,255,255,0.16);
+                  -fx-border-color: rgba(255,255,255,0.35); }
+.side-btn.active { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.95), rgba(242,109,0,0.92));
+                    -fx-text-fill: #ffffff;
+                    -fx-border-color: rgba(255,255,255,0.55); }
+.side-btn:focused { -fx-background-color: rgba(255,255,255,0.16); -fx-text-fill: #ffffff;
+                     -fx-border-color: #ffffff; }
+.side-btn.active:focused { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.95), rgba(242,109,0,0.92)); }
+
+/* ---- Categories : pastilles de verre ---- */
+.cat-btn { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.20), rgba(255,255,255,0.07));
+           -fx-text-fill: #ffffff; -fx-font-size: 12.5px;
+           -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-padding: 9 4 9 4; -fx-background-radius: 22;
+           -fx-border-color: rgba(255,255,255,0.40); -fx-border-radius: 22; -fx-border-width: 2; -fx-cursor: hand; }
+.cat-btn:hover { -fx-border-color: rgba(255,176,102,0.65); -fx-background-color: rgba(255,255,255,0.24); }
+.cat-btn.active { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.97), rgba(242,109,0,0.94));
+                   -fx-border-color: rgba(255,255,255,0.65); -fx-text-fill: #ffffff; }
+.cat-btn:focused { -fx-border-color: #ffffff; }
+/* Pastilles de categorie du formulaire produit (choix explicite des 5 pages) */
+.form-cat { -fx-font-size: 12px; -fx-padding: 6 8 6 8; -fx-alignment: CENTER-LEFT; }
+/* Modification du prix existant (ecran Produits, admin) */
+.price-field { -fx-font-size: 22px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-alignment: center;
+               -fx-padding: 8 10 8 10; }
+.price-step { -fx-font-size: 14px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-padding: 10 8 10 8;
+              -fx-background-radius: 14; -fx-border-radius: 14; }
+.price-da { -fx-text-fill: #ffb066; -fx-font-size: 17px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.admin-notice { -fx-text-fill: #c8f2e4; -fx-font-size: 14px; -fx-line-spacing: 2; }
+
+/* ---- Tuiles produits : cartes de verre ----
+   Selection harmonisee : anneau de 2,5px RESERVE dans tous les etats
+   (aucun decalage quand la selection bouge), rayon exterieur 23 =
+   rayon photo 14 + retrait 9 (bordure 2,5 + padding 6,5) : les coins
+   de l'anneau, de la carte et de la photo sont concentriques. */
+.tile { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.30), rgba(255,255,255,0.12) 45%, rgba(0,60,52,0.28));
+        -fx-background-radius: 23; -fx-border-color: rgba(255,255,255,0.38);
+        -fx-border-radius: 23; -fx-border-width: 2.5; -fx-cursor: hand; -fx-padding: 6.5; }
+.tile:hover { -fx-border-color: rgba(255,176,102,0.55);
+        -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.34), rgba(255,255,255,0.16) 45%, rgba(0,60,52,0.26)); }
+.tile.selected, .tile:focused {
+        -fx-border-color: linear-gradient(to bottom, #ffb066, #f26d00);
+        -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.36), rgba(255,255,255,0.16) 45%, rgba(0,70,58,0.28));
+        -fx-effect: dropshadow(gaussian, rgba(242,109,0,0.45), 12, 0.2, 0, 0); }
+.tile .tile-composition { -fx-text-fill: #c8f2e4; -fx-font-size: 11.5px; -fx-wrap-text: true;
+            -fx-line-spacing: 1; -fx-padding: 0 2 0 2; }
+.tile .name { -fx-text-fill: #ffffff; -fx-font-size: 14px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-wrap-text: true; -fx-line-spacing: 1; -fx-padding: 0 2 0 2; }
+.price-band { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.98), rgba(242,109,0,0.96));
+              -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600;
+              -fx-alignment: center; -fx-padding: 2 0 2 0; -fx-background-radius: 13; }
+
+/* ---- Ticket : verre clair depoli ---- */
+.ticket { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.93), rgba(240,250,246,0.86));
+           -fx-background-radius: 24; -fx-padding: 14; -fx-spacing: 7;
+           -fx-border-color: rgba(255,255,255,0.75); -fx-border-radius: 24; -fx-border-width: 1;
+           -fx-effect: dropshadow(gaussian, rgba(0,20,18,0.35), 18, 0.15, 0, 4); }
+.ticket .h { -fx-text-fill: #063f36; -fx-font-size: 20px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.ticket .line { -fx-text-fill: #173f36; -fx-font-size: 16px; }
+.ticket .ticket-composition { -fx-text-fill: #4a6b60; -fx-font-size: 12.5px; -fx-wrap-text: true; }
+.ticket .total { -fx-text-fill: #063f36; -fx-font-size: 20px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.ticket .label { -fx-text-fill: #173f36; -fx-font-size: 15px; }
+.ticket .text-field { -fx-background-color: rgba(255,255,255,0.92); -fx-text-fill: #063f36;
+                       -fx-border-color: rgba(6,95,80,0.45); }
+.ticket .amount { -fx-text-fill: #d95400; -fx-font-size: 22px; -fx-font-weight: bold; }
+.qty-btn { -fx-background-color: rgba(255,255,255,0.85); -fx-border-color: #f26d00; -fx-text-fill: #d95400;
+           -fx-font-size: 16px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-background-radius: 10; -fx-border-radius: 10;
+           -fx-min-width: 36; -fx-cursor: hand; }
+.qty-btn:hover { -fx-background-color: #f26d00; -fx-text-fill: #ffffff; }
+.cash-btn { -fx-background-color: rgba(255,255,255,0.88); -fx-border-color: #f26d00; -fx-text-fill: #063f36;
+             -fx-font-size: 15px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-padding: 7 4 7 4;
+             -fx-background-radius: 12; -fx-border-radius: 12; -fx-border-width: 2; -fx-cursor: hand; }
+.cash-btn:hover { -fx-background-color: #f26d00; -fx-text-fill: #ffffff; }
+.cash-btn:pressed { -fx-background-color: #ffb066; }
+
+/* ---- Boutons ---- */
+.btn-primary { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.98), rgba(242,109,0,0.96));
+               -fx-text-fill: #ffffff; -fx-font-size: 17px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600;
+               -fx-padding: 12; -fx-background-radius: 18;
+               -fx-border-color: rgba(255,255,255,0.55); -fx-border-radius: 18; -fx-border-width: 1; -fx-cursor: hand; }
+.btn-primary:hover { -fx-background-color: rgba(255,165,61,0.98); }
+.btn-primary:pressed { -fx-background-color: rgba(242,109,0,0.98); }
+.btn-ghost { -fx-background-color: rgba(255,255,255,0.55); -fx-border-color: rgba(6,95,80,0.50);
+             -fx-text-fill: #173f36; -fx-font-size: 16px; -fx-padding: 10;
+             -fx-background-radius: 16; -fx-border-radius: 16; -fx-cursor: hand; }
+.btn-ghost:hover { -fx-border-color: #f26d00; -fx-text-fill: #d95400; }
+.button { -fx-cursor: hand; }
+
+/* ---- Panneaux : grandes plaques de verre ---- */
+.panel { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.18), rgba(255,255,255,0.07) 40%, rgba(0,55,48,0.30));
+         -fx-background-radius: 24; -fx-padding: 20; -fx-spacing: 12;
+         -fx-border-color: rgba(255,255,255,0.38); -fx-border-radius: 24; -fx-border-width: 1; }
+.panel .h { -fx-text-fill: #ffffff; -fx-font-size: 22px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.panel .label { -fx-text-fill: #dff6ec; -fx-font-size: 15px; }
+.bar { -fx-background-color: linear-gradient(to right, rgba(242,109,0,0.95), rgba(255,176,102,0.95));
+       -fx-background-radius: 8; }
+.separator .line { -fx-border-color: rgba(255,255,255,0.35); }
+
+/* ---- Fenetre Informations (createur de l'application) ---- */
+.info-box { -fx-background-color:
+              radial-gradient(center 20% 0%, radius 70%, rgba(64,224,196,0.45) 0%, rgba(64,224,196,0.0) 60%),
+              radial-gradient(center 90% 100%, radius 65%, rgba(255,138,42,0.35) 0%, rgba(255,138,42,0.0) 60%),
+              linear-gradient(to bottom right, #0a5a50, #06404a 55%, #042a38); }
+.info-app { -fx-text-fill: #ffffff; -fx-font-size: 22px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.info-titre { -fx-text-fill: #ffb066; -fx-font-size: 15px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.info-label { -fx-text-fill: #a8e6d5; -fx-font-size: 14px; }
+.info-createur { -fx-text-fill: #ffffff; -fx-font-size: 21px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.info-valeur { -fx-text-fill: #ffffff; -fx-font-size: 16px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.info-muse { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.98), rgba(242,109,0,0.96));
+             -fx-text-fill: #ffffff; -fx-font-size: 15px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600;
+             -fx-padding: 6 18 6 18; -fx-background-radius: 999;
+             -fx-border-color: rgba(255,255,255,0.55); -fx-border-radius: 999; -fx-border-width: 1; }
+
+/* ---- Champs : verre sombre ---- */
+.text-field, .combo-box, .date-picker { -fx-font-size: 16px; -fx-background-radius: 12;
+        -fx-background-color: rgba(2,38,36,0.55); -fx-text-fill: #ffffff;
+        -fx-border-color: rgba(255,255,255,0.42); -fx-border-radius: 12; -fx-border-width: 2;
+        -fx-prompt-text-fill: #bfe3d6; }
+.combo-box .list-cell { -fx-text-fill: #ffffff; -fx-background-color: transparent; }
+.combo-box-popup .list-view { -fx-background-color: #063f3a;
+        -fx-border-color: rgba(255,255,255,0.40); -fx-background-radius: 12; }
+.combo-box-popup .list-cell { -fx-text-fill: #ffffff; -fx-background-color: transparent; }
+.combo-box-popup .list-cell:hover { -fx-background-color: linear-gradient(to right, rgba(255,176,102,0.95), rgba(242,109,0,0.92)); -fx-text-fill: #ffffff; }
+.combo-box-popup .list-cell:selected { -fx-background-color: linear-gradient(to right, rgba(255,176,102,0.95), rgba(242,109,0,0.92)); -fx-text-fill: #ffffff; }
+.date-picker .arrow-button { -fx-background-color: rgba(255,255,255,0.18); -fx-background-radius: 0 12 12 0; }
+.date-picker .arrow-button .arrow { -fx-background-color: #ffffff; }
+.search { -fx-font-size: 15px; -fx-background-radius: 16; -fx-padding: 7 12 7 12; }
+.check-box { -fx-text-fill: #ffffff; -fx-font-size: 15px; }
+.check-box .box { -fx-background-color: rgba(2,38,36,0.55); -fx-border-color: rgba(255,255,255,0.45);
+                  -fx-border-radius: 6; -fx-background-radius: 6; }
+.check-box:selected .mark { -fx-background-color: #ffb066; }
+.text-area { -fx-font-size: 15px; -fx-background-radius: 12; -fx-background-color: transparent; -fx-text-fill: #ffffff; }
+.text-area .content { -fx-background-color: rgba(2,38,36,0.55); -fx-background-radius: 12; }
+
+/* ---- Tableaux : verre sombre ---- */
+.table-view { -fx-font-size: 15px; -fx-background-color: rgba(2,38,36,0.52);
+              -fx-border-color: rgba(255,255,255,0.38); -fx-border-radius: 16; -fx-background-radius: 16; -fx-border-width: 2; }
+.table-view .column-header-background { -fx-background-color: rgba(255,255,255,0.16); -fx-background-radius: 16 16 0 0; }
+.table-view .column-header, .table-view .filler { -fx-background-color: transparent; -fx-border-color: rgba(255,255,255,0.18); }
+.table-view .column-header .label { -fx-text-fill: #ffffff; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.table-view .table-cell { -fx-text-fill: #ffffff; -fx-padding: 6 8 6 8; }
+.table-row-cell { -fx-background-color: rgba(255,255,255,0.03); }
+.table-row-cell:odd { -fx-background-color: rgba(255,255,255,0.09); }
+.table-row-cell:selected { -fx-background-color: linear-gradient(to right, rgba(255,176,102,0.95), rgba(242,109,0,0.92)); }
+.table-row-cell:selected .table-cell { -fx-text-fill: #ffffff; }
+
+/* ---- Onglets / dialogues / divers ---- */
+.tab-pane .tab-header-area .tab-header-background { -fx-background-color: transparent; }
+.tab-pane .tab { -fx-background-color: rgba(255,255,255,0.14); -fx-background-radius: 14 14 0 0;
+                 -fx-border-color: rgba(255,255,255,0.30); -fx-border-width: 1 1 0 1; }
+.tab-pane .tab:selected { -fx-background-color: linear-gradient(to right, rgba(255,176,102,0.95), rgba(242,109,0,0.92)); }
+.tab-pane .tab .tab-label { -fx-text-fill: #ffffff; -fx-font-size: 15px; -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; }
+.tab-pane .tab:selected .tab-label { -fx-text-fill: #ffffff; }
+.dialog-pane { -fx-font-family: "Inter", "Segoe UI", sans-serif; -fx-background-color: linear-gradient(to bottom, #0a5750, #063f3a); }
+.dialog-pane .label { -fx-text-fill: #ffffff; -fx-font-size: 15px; }
+.dialog-pane .button { -fx-background-color: rgba(242,109,0,0.95); -fx-text-fill: #ffffff;
+                        -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-background-radius: 14; -fx-padding: 8 18 8 18; }
+.scroll-pane { -fx-background-color: transparent; -fx-background: transparent; }
+.scroll-bar { -fx-background-color: transparent; }
+.scroll-bar .thumb { -fx-background-color: rgba(255,255,255,0.45); -fx-background-radius: 8; }
+.scroll-bar .thumb:hover { -fx-background-color: rgba(255,176,102,0.95); }
+.tooltip { -fx-font-family: "Inter", "Segoe UI", sans-serif; -fx-background-color: rgba(3,45,42,0.92); -fx-text-fill: #ffffff; -fx-font-size: 13px;
+           -fx-background-radius: 10; -fx-border-color: rgba(255,255,255,0.35); -fx-border-radius: 10; }
+
+/* ---- Calculatrice ---- */
+.calc-btn { -fx-background-color: linear-gradient(to bottom, rgba(255,255,255,0.20), rgba(255,255,255,0.08));
+            -fx-text-fill: #ffffff; -fx-font-size: 20px;
+            -fx-font-family: "Inter SemiBold", "Inter", sans-serif; -fx-font-weight: 600; -fx-padding: 14; -fx-background-radius: 16; -fx-cursor: hand;
+            -fx-border-color: rgba(255,255,255,0.38); -fx-border-radius: 16; }
+.calc-btn:hover { -fx-border-color: rgba(255,176,102,0.95); }
+.calc-btn.op { -fx-background-color: linear-gradient(to bottom, rgba(255,176,102,0.98), rgba(242,109,0,0.96));
+                -fx-text-fill: #ffffff; }
+.calc-display { -fx-font-size: 28px; -fx-font-weight: bold; -fx-alignment: center-right; }
+
+/* ---- Focus clavier visible partout ---- */
+.button:focused, .text-field:focused, .combo-box:focused, .date-picker:focused,
+.check-box:focused, .table-view:focused, .cash-btn:focused {
+    -fx-border-color: #ffffff; -fx-border-width: 2; -fx-border-radius: 12; }
+.btn-primary:focused { -fx-border-radius: 18; }
+.btn-ghost:focused, .calc-btn:focused { -fx-border-radius: 16; }
+.side-btn:focused { -fx-border-radius: 18; }
+.cat-btn:focused { -fx-border-radius: 22; }
+.qty-btn:focused, .cash-btn:focused { -fx-border-radius: 12; }
+
+.combo-box-popup .list-cell, .date-picker-popup, .date-picker-popup .label,
+.context-menu, .menu-item .label {
+    -fx-font-family: "Inter", "Segoe UI", "Helvetica Neue", "Roboto", sans-serif; }
