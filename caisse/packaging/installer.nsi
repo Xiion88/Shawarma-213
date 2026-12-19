@@ -33,11 +33,11 @@ BrandingText "SHAWARMA +213 - ORIGINAL TASTE"
 
 !insertmacro MUI_LANGUAGE "French"
 
-VIProductVersion "2.1.0.0"
+VIProductVersion "2.2.0.0"
 VIAddVersionKey "ProductName" "Caisse Shawarma +213"
 VIAddVersionKey "CompanyName" "Shawarma +213"
 VIAddVersionKey "FileDescription" "Installeur Caisse Shawarma +213 (Windows 7/10, 32 et 64 bits, hors ligne)"
-VIAddVersionKey "FileVersion" "2.1.0.0"
+VIAddVersionKey "FileVersion" "2.2.0.0"
 
 Section "Caisse Shawarma +213" SecMain
   SetOutPath "$INSTDIR"
@@ -66,6 +66,14 @@ Section "Caisse Shawarma +213" SecMain
   CreateShortcut "$SMPROGRAMS\Shawarma +213\Caisse Shawarma +213.lnk" "$INSTDIR\lancer-caisse.bat" "" "$INSTDIR\caisse.ico"
   CreateShortcut "$SMPROGRAMS\Shawarma +213\Desinstaller la caisse.lnk" "$INSTDIR\Desinstaller.exe"
 
+  ; Dossier de donnees : cree par l'installeur (admin) mais ouvert en
+  ; modification au groupe Utilisateurs, sinon SQLite echoue en
+  ; SQLITE_READONLY quand la caisse tourne sans elevation (PIN, ventes...).
+  SetShellVarContext all
+  CreateDirectory "$APPDATA\Shawarma213\Caisse"
+  ExecWait 'icacls "$APPDATA\Shawarma213" /grant *S-1-5-32-545:(OI)(CI)M /T /C'
+  SetShellVarContext current
+
   ; Desinstalleur + registre
   WriteUninstaller "$INSTDIR\Desinstaller.exe"
   WriteRegStr HKLM "Software\Shawarma213\Caisse" "InstallDir" "$INSTDIR"
@@ -73,7 +81,7 @@ Section "Caisse Shawarma +213" SecMain
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "UninstallString" "$\"$INSTDIR\Desinstaller.exe$\""
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayIcon" "$INSTDIR\caisse.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "Publisher" "Shawarma +213"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayVersion" "2.1"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawarma213Caisse" "DisplayVersion" "2.2"
 SectionEnd
 
 Section "Uninstall"

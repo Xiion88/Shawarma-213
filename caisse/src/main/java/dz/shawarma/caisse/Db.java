@@ -35,6 +35,23 @@ public final class Db {
     public Db(File dir) throws Exception {
         this.dataDir = dir;
         if (!dir.exists()) dir.mkdirs();
+        // Defense SQLITE_READONLY : si la base a ete creee par un lancement
+        // eleve (page de fin de l'installeur), retirer l'attribut lecture
+        // seule quand c'est possible. Best-effort : sans effet si les ACL
+        // Windows refusent (l'installeur 2.2 accorde Modify aux Utilisateurs).
+        try {
+            dir.setWritable(true);
+            for (String n : new String[]{"caisse.db", "caisse.db-wal", "caisse.db-shm"}) {
+                File f = new File(dir, n);
+                if (!f.exists()) continue;
+                if (!f.canWrite()) f.setWritable(true);
+                try {
+                    java.nio.file.attribute.DosFileAttributeView dos = Files.getFileAttributeView(
+                            f.toPath(), java.nio.file.attribute.DosFileAttributeView.class);
+                    if (dos != null && dos.readAttributes().isReadOnly()) dos.setReadOnly(false);
+                } catch (Exception ignored2) { }
+            }
+        } catch (Exception ignored) { }
         Class.forName("org.sqlite.JDBC");
         conn = DriverManager.getConnection("jdbc:sqlite:" + new File(dir, "caisse.db").getAbsolutePath());
         try (Statement st = conn.createStatement()) {

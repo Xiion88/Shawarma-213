@@ -1,13 +1,13 @@
-# Caisse Shawarma +213 V2.1 — Phases 1 + 2 + fonctions caisse
+# Caisse Shawarma +213 V2.2 — Phases 1 + 2 + fonctions caisse
 
 Application de caisse **100 % hors ligne**, en français, pour le PC du magasin
 (Windows 7, i3 5e génération, 4 Go RAM). Java 11 + JavaFX 17, base SQLite locale.
 Heap plafonné à 512 Mo, pictogrammes 512 px : pensée pour rester légère.
 
-> **Installeur (version 2.1) :** télécharger `Caisse-Shawarma-213-V2.1-21-articles.zip`
-> depuis la release `caisse-v2.1` de ce dépôt, décompresser, puis lancer le Setup
-> contenu dans l'archive. SHA256 du Setup 2.1 :
-> `f51dab55bf5e33aa38c1648f79d999933fd87694f26e22d6d73c60a082c03a3e`
+> **Installeur (version 2.2) :** télécharger `Caisse-Shawarma-213-V2.2-21-articles.zip`
+> depuis la release `caisse-v2.2` de ce dépôt, décompresser, puis lancer le Setup
+> contenu dans l'archive. SHA256 du Setup 2.2 :
+> `7e41b8450edd780bd244ea5301b0a43daa6c7dc623dc412edc4bcaddfea96568`
 
 ## Ce qui fonctionne (phases 1 + 2)
 

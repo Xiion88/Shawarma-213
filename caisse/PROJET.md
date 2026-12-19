@@ -196,3 +196,17 @@ Installeur NSIS universel 32/64 bits reconstruit : `Caisse-Shawarma-213-Setup.ex
 `f51dab55bf5e33aa38c1648f79d999933fd87694f26e22d6d73c60a082c03a3e`.
 Archive de livraison : `Caisse-Shawarma-213-V2.1-21-articles.zip` (Setup + guide),
 release GitHub `caisse-v2.1` (remplace l'ancienne release, à publier par le parent).
+
+## Version 2.2 (2026-12-19) — correctif SQLITE_READONLY
+Retour kindmops sur Windows : definir le PIN admin echoue avec
+`[SQLITE_READONLY] Attempt to write a readonly database`. Cause : la base
+`%ProgramData%\Shawarma213\Caisse\caisse.db` creee par le lancement eleve de
+la page de fin de l'installeur, illisible en ecriture sans elevation.
+Correctif : l'installeur NSIS cree le dossier de donnees et accorde au groupe
+Utilisateurs (SID S-1-5-32-545) Modify (OI)(CI) recursif via icacls (repare
+aussi les dossiers 2.1 existants a la mise a jour) ; Db.java retire en plus,
+en best-effort, l'attribut lecture seule de caisse.db/-wal/-shm au demarrage.
+Aucun autre changement (21 articles, 4 categories, clavier, Z, fond, attente,
+remise). DisplayVersion 2.2. Setup SHA256 :
+`7e41b8450edd780bd244ea5301b0a43daa6c7dc623dc412edc4bcaddfea96568`.
+Archive : `Caisse-Shawarma-213-V2.2-21-articles.zip`, release `caisse-v2.2`.
